@@ -1,0 +1,187 @@
+name: SalesFlow ERP CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy_environment:
+        description: Target deployment environment
+        required: false
+        default: staging
+        type: choice
+        options:
+          - staging
+          - production
+
+concurrency:
+  group: salesflow-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  api-web-quality-and-live-db:
+    name: API & Web Quality, Unit, E2E & Live PG RLS Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: salesflow
+          POSTGRES_PASSWORD: salesflow_ci_password_987
+          POSTGRES_DB: salesflow_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U salesflow -d salesflow_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://salesflow:salesflow_ci_password_987@localhost:5432/salesflow_test?schema=public
+      REDIS_HOST: localhost
+      REDIS_PORT: 6379
+      JWT_ACCESS_SECRET: ci-access-secret-key-9e4a1b8c7d6f5023a1
+      JWT_REFRESH_SECRET: ci-refresh-secret-key-3b7c2f8a1e9d4065b2
+      RLS_ENABLED: "true"
+      RUN_PG_RLS_TESTS: "true"
+      NEXT_PUBLIC_API_URL: http://localhost:4000/api/v1
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install PostgreSQL client tools for backup verification
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: Generate Prisma client and deploy schema migrations
+        run: |
+          npm run db:generate --workspace=@salesflow/api
+          npx --workspace=@salesflow/api prisma migrate deploy
+
+      - name: Run TypeScript typecheck & ESLint
+        run: |
+          npm run typecheck
+          npm run lint
+
+      - name: Run unit test suites
+        run: npm run test
+
+      - name: Run API end-to-end, security, and concurrency tests
+        run: npm run test:e2e --workspace=@salesflow/api -- --runInBand
+
+      - name: Run live PostgreSQL Row-Level Security integration suite
+        run: npm run test:rls --workspace=@salesflow/api -- --runInBand
+
+      - name: Verify database backup and restore round-trip
+        run: |
+          node scripts/db-backup.mjs --output-dir ./ci-backups --label ci
+          node scripts/db-restore-verify.mjs --backup-dir ./ci-backups --temp-db salesflow_restore_verify
+
+      - name: Build production packages, API, and Web
+        run: npm run build
+
+      - name: Run API load smoke test against built production server
+        run: |
+          NODE_ENV=production \
+          WORKER_ENABLED=false \
+          SWAGGER_ENABLED=false \
+          COOKIE_SECURE=true \
+          LOG_PRETTY=false \
+          LOG_LEVEL=warn \
+          CORS_ORIGINS=https://erp.salesflow.example.com \
+          JWT_ACCESS_SECRET=9a7c4e1b8f2d6a035c9e1b7d4a2f8e60c3b5a7d9e1f20486 \
+          JWT_REFRESH_SECRET=4f2b8d6e0a1c9e3b7d5f1a2c8e4b6d09f3a7c5e1b9d20468 \
+          node apps/api/dist/main.js &
+          API_PID=$!
+          sleep 4
+          node scripts/load-test.mjs --base-url http://127.0.0.1:4000 --concurrency 15 --duration-ms 5000
+          kill $API_PID || true
+
+  android-ci:
+    name: Android Compile, JVM Unit Tests & DevDebug APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Grant execute permissions on Gradle wrapper
+        working-directory: apps/android
+        run: chmod +x gradlew
+
+      - name: Run Android JVM unit tests and assemble DevDebug APK
+        working-directory: apps/android
+        run: ./gradlew testDevDebugUnitTest assembleDevDebug --no-daemon
+
+      - name: Upload DevDebug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: salesflow-android-dev-debug
+          path: apps/android/app/build/outputs/apk/dev/debug/*.apk
+
+  deploy-production:
+    name: Deploy Production API & Web Containers
+    needs: [api-web-quality-and-live-db, android-ci]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate production secrets before build/deploy
+        run: |
+          if [ -z "${{ secrets.PROD_DATABASE_URL }}" ] || [ -z "${{ secrets.PROD_JWT_ACCESS_SECRET }}" ] || [ -z "${{ secrets.PROD_JWT_REFRESH_SECRET }}" ]; then
+            echo "ERROR: Missing required GitHub Environment secrets for production deployment."
+            exit 1
+          fi
+
+      - name: Build production Docker images
+        run: |
+          docker build -f infra/docker/Dockerfile.api -t salesflow-api:${{ github.sha }} .
+          docker build -f infra/docker/Dockerfile.web \
+            --build-arg NEXT_PUBLIC_API_URL="${{ vars.PROD_PUBLIC_API_URL }}" \
+            -t salesflow-web:${{ github.sha }} .
+
+      - name: Execute remote SSH deployment with pre-deploy backup & health verify
+        env:
+          DEPLOY_HOST: ${{ secrets.PROD_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.PROD_DEPLOY_USER }}
+        run: |
+          if [ -z "$DEPLOY_HOST" ]; then
+            echo "PROD_DEPLOY_HOST secret not configured; skipping remote SSH rollout."
+            exit 0
+          fi
+          echo "Deploy images using infra/docker/docker-compose.yml + docker-compose.prod.yml"

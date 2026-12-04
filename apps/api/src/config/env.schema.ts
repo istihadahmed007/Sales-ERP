@@ -1,0 +1,180 @@
+import { z } from 'zod';
+import { API_CONSTANTS, APP_ENVIRONMENTS } from '@salesflow/shared';
+
+const booleanStringSchema = z
+  .union([z.boolean(), z.string()])
+  .transform((val) => {
+    if (typeof val === 'boolean') return val;
+    const normalized = val.trim().toLowerCase();
+    if (['true', '1', 'yes', 'on'].includes(normalized)) return true;
+    if (['false', '0', 'no', 'off', ''].includes(normalized)) return false;
+    throw new Error(`Invalid boolean environment value: ${val}`);
+  });
+
+function hasPlaceholderSecret(value: string): boolean {
+  const lower = value.toLowerCase();
+  return (
+    lower.includes('replace_with') ||
+    lower.includes('change-me') ||
+    lower.includes('dev-jwt-secret') ||
+    lower.includes('dev-secret') ||
+    lower.includes('test-secret') ||
+    lower.includes('example')
+  );
+}
+
+export const EnvSchema = z
+  .object({
+    NODE_ENV: z.enum(APP_ENVIRONMENTS).default('development'),
+    APP_NAME: z.string().trim().min(1).default('SalesFlow ERP API'),
+    APP_VERSION: z.string().trim().min(1).default('0.1.0'),
+    API_HOST: z.string().trim().min(1).default('0.0.0.0'),
+    API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+    API_GLOBAL_PREFIX: z.string().trim().min(1).default(API_CONSTANTS.GLOBAL_PREFIX),
+    API_DEFAULT_VERSION: z.string().trim().min(1).default(API_CONSTANTS.DEFAULT_VERSION),
+    APP_WEB_URL: z.string().trim().url().default('http://localhost:3000'),
+
+    DATABASE_URL: z
+      .string()
+      .trim()
+      .min(1, 'DATABASE_URL is required')
+      .refine(
+        (v) => v.startsWith('postgres://') || v.startsWith('postgresql://'),
+        'DATABASE_URL must be a PostgreSQL connection string',
+      ),
+    RLS_ENABLED: booleanStringSchema.default(true),
+
+    REDIS_HOST: z.string().trim().min(1).default('localhost'),
+    REDIS_PORT: z.coerce.number().int().min(1).max(65535).default(6379),
+    REDIS_PASSWORD: z.string().optional().default(''),
+    REDIS_DB: z.coerce.number().int().min(0).max(15).default(0),
+
+    BULLMQ_PREFIX: z.string().trim().min(1).default('salesflow'),
+    WORKER_ENABLED: booleanStringSchema.default(true),
+
+    LOG_LEVEL: z
+      .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
+      .default('debug'),
+    LOG_PRETTY: booleanStringSchema.default(true),
+
+    SWAGGER_ENABLED: booleanStringSchema.default(true),
+    CORS_ORIGINS: z.string().trim().default('http://localhost:3000'),
+
+    JWT_ACCESS_SECRET: z
+      .string()
+      .trim()
+      .min(32, 'JWT_ACCESS_SECRET must be at least 32 characters'),
+    JWT_REFRESH_SECRET: z
+      .string()
+      .trim()
+      .min(32, 'JWT_REFRESH_SECRET must be at least 32 characters'),
+    JWT_ACCESS_TTL_SECONDS: z.coerce.number().int().min(60).max(86400).default(900),
+    JWT_REFRESH_TTL_SECONDS: z.coerce.number().int().min(300).max(2592000).default(604800),
+
+    EMAIL_VERIFICATION_TTL_MINUTES: z.coerce.number().int().min(5).max(1440).default(60),
+    PASSWORD_RESET_TTL_MINUTES: z.coerce.number().int().min(5).max(1440).default(30),
+    INVITATION_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(72),
+
+    AUTH_MAX_FAILED_LOGINS: z.coerce.number().int().min(3).max(20).default(5),
+    AUTH_LOCKOUT_MINUTES: z.coerce.number().int().min(1).max(1440).default(15),
+    AUTH_RATE_LIMIT_TTL_MS: z.coerce.number().int().min(1000).default(60000),
+    AUTH_RATE_LIMIT_MAX: z.coerce.number().int().min(5).default(20),
+
+    COOKIE_SECURE: booleanStringSchema.default(false),
+    COOKIE_DOMAIN: z.string().trim().optional().default(''),
+
+    GOOGLE_OAUTH_CLIENT_ID: z.string().trim().optional().default(''),
+    GOOGLE_OAUTH_CLIENT_SECRET: z.string().trim().optional().default(''),
+    GOOGLE_OAUTH_REDIRECT_URI: z.string().trim().optional().default(''),
+
+    AI_DEFAULT_PROVIDER: z
+      .enum(['LOCAL_DETERMINISTIC', 'OPENAI_COMPATIBLE', 'GEMINI_REST', 'ANTHROPIC_COMPATIBLE'])
+      .default('LOCAL_DETERMINISTIC'),
+    AI_GATEWAY_URL: z.string().trim().optional().default(''),
+    AI_GATEWAY_API_KEY: z.string().trim().optional().default(''),
+    AI_DEFAULT_MODEL: z.string().trim().default('salesflow-deterministic-bi-v1'),
+    AI_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(15000),
+
+    OTEL_ENABLED: booleanStringSchema.default(false),
+    ERROR_MONITORING_WEBHOOK_URL: z.string().trim().optional().default(''),
+    SLOW_REQUEST_THRESHOLD_MS: z.coerce.number().int().min(50).max(30000).default(1000),
+  })
+  .superRefine((env, ctx) => {
+    if (env.JWT_ACCESS_SECRET === env.JWT_REFRESH_SECRET) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['JWT_REFRESH_SECRET'],
+        message: 'JWT_REFRESH_SECRET must be distinct from JWT_ACCESS_SECRET',
+      });
+    }
+
+    if (env.NODE_ENV === 'production') {
+      if (hasPlaceholderSecret(env.DATABASE_URL)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['DATABASE_URL'],
+          message: 'Production DATABASE_URL cannot use a placeholder or example password',
+        });
+      }
+
+      if (env.REDIS_PASSWORD && hasPlaceholderSecret(env.REDIS_PASSWORD)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['REDIS_PASSWORD'],
+          message: 'Production REDIS_PASSWORD cannot use a placeholder or example secret',
+        });
+      }
+
+      if (env.SWAGGER_ENABLED) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['SWAGGER_ENABLED'],
+          message: 'Production requires SWAGGER_ENABLED=false to avoid unauthenticated schema exposure',
+        });
+      }
+      if (hasPlaceholderSecret(env.JWT_ACCESS_SECRET)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['JWT_ACCESS_SECRET'],
+          message: 'Production JWT_ACCESS_SECRET cannot use a placeholder or dev/test secret',
+        });
+      }
+
+      if (hasPlaceholderSecret(env.JWT_REFRESH_SECRET)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['JWT_REFRESH_SECRET'],
+          message: 'Production JWT_REFRESH_SECRET cannot use a placeholder or dev/test secret',
+        });
+      }
+
+      if (env.CORS_ORIGINS === '*') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['CORS_ORIGINS'],
+          message: 'Production does not allow wildcard CORS_ORIGINS (*)',
+        });
+      }
+
+      if (!env.COOKIE_SECURE) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['COOKIE_SECURE'],
+          message: 'Production requires COOKIE_SECURE=true',
+        });
+      }
+    }
+  });
+
+export type ValidatedEnv = z.infer<typeof EnvSchema>;
+
+export function validateEnv(config: Record<string, unknown>): ValidatedEnv {
+  const parsed = EnvSchema.safeParse(config);
+  if (!parsed.success) {
+    const formatted = parsed.error.issues
+      .map((issue) => `${issue.path.join('.') || 'env'}: ${issue.message}`)
+      .join('; ');
+    throw new Error(`Environment configuration validation failed: ${formatted}`);
+  }
+  return parsed.data;
+}

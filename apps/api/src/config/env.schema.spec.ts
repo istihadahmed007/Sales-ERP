@@ -1,0 +1,82 @@
+import { validateEnv } from './env.schema';
+
+describe('validateEnv', () => {
+  const baseEnv = {
+    NODE_ENV: 'development',
+    DATABASE_URL: 'postgresql://salesflow:salesflow_dev@localhost:5432/salesflow_dev',
+    REDIS_HOST: 'localhost',
+    REDIS_PORT: '6379',
+    JWT_ACCESS_SECRET: 'local-development-access-token-key-9e4a1b8c7d6f5023',
+    JWT_REFRESH_SECRET: 'local-development-refresh-token-key-3b7c2f8a1e9d4065',
+  };
+
+  it('parses valid development configuration with sensible defaults', () => {
+    const parsed = validateEnv(baseEnv);
+    expect(parsed.NODE_ENV).toBe('development');
+    expect(parsed.API_PORT).toBe(4000);
+    expect(parsed.SWAGGER_ENABLED).toBe(true);
+    expect(parsed.WORKER_ENABLED).toBe(true);
+    expect(parsed.RLS_ENABLED).toBe(true);
+  });
+
+  it('rejects non-postgres DATABASE_URL values', () => {
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        DATABASE_URL: 'mysql://localhost:3306/db',
+      }),
+    ).toThrow(/DATABASE_URL/);
+  });
+
+  it('rejects identical access and refresh JWT secrets', () => {
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        JWT_REFRESH_SECRET: baseEnv.JWT_ACCESS_SECRET,
+      }),
+    ).toThrow(/JWT_REFRESH_SECRET/);
+  });
+
+  it('enforces strong non-placeholder secrets, secure cookies, and strict CORS in production', () => {
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        JWT_ACCESS_SECRET: 'replace-with-dev-jwt-secret-key-000001',
+        CORS_ORIGINS: '*',
+        COOKIE_SECURE: 'false',
+      }),
+    ).toThrow(/JWT_ACCESS_SECRET/);
+
+    const validProd = validateEnv({
+      ...baseEnv,
+      NODE_ENV: 'production',
+      JWT_ACCESS_SECRET: '9a7c4e1b8f2d6a035c9e1b7d4a2f8e60c3b5a7d9e1f20486',
+      JWT_REFRESH_SECRET: '4f2b8d6e0a1c9e3b7d5f1a2c8e4b6d09f3a7c5e1b9d20468',
+      CORS_ORIGINS: 'https://erp.salesflow.example.com',
+      COOKIE_SECURE: 'true',
+      SWAGGER_ENABLED: 'false',
+      LOG_PRETTY: 'false',
+      LOG_LEVEL: 'info',
+    });
+
+    expect(validProd.NODE_ENV).toBe('production');
+    expect(validProd.SWAGGER_ENABLED).toBe(false);
+    expect(validProd.COOKIE_SECURE).toBe(true);
+  });
+
+  it('rejects placeholder database/redis secrets and enabled Swagger in production', () => {
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://prod:REPLACE_WITH_STRONG_POSTGRES_PASSWORD@postgres:5432/salesflow',
+        JWT_ACCESS_SECRET: '9a7c4e1b8f2d6a035c9e1b7d4a2f8e60c3b5a7d9e1f20486',
+        JWT_REFRESH_SECRET: '4f2b8d6e0a1c9e3b7d5f1a2c8e4b6d09f3a7c5e1b9d20468',
+        CORS_ORIGINS: 'https://erp.salesflow.example.com',
+        COOKIE_SECURE: 'true',
+        SWAGGER_ENABLED: 'true',
+      }),
+    ).toThrow(/DATABASE_URL.*SWAGGER_ENABLED/);
+  });
+});

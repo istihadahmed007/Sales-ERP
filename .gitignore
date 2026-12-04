@@ -1,0 +1,57 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.*
+
+# Build outputs
+dist/
+build/
+.next/
+out/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+.env.production
+!.env.example
+!.env.development.example
+!.env.test.example
+!.env.production.example
+google-services.json
+
+# Logs & runtime
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Coverage & testing
+coverage/
+.nyc_output/
+test-results/
+playwright-report/
+
+# Android / Gradle
+apps/android/.gradle/
+apps/android/local.properties
+apps/android/**/build/
+apps/android/.idea/
+*.iml
+*.keystore
+*.jks
+
+# OS & IDEs
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+
+# Docker local volumes & backups
+infra/docker/volumes/
+backups/
+ci-backups/

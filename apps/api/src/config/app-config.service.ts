@@ -1,0 +1,170 @@
+import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { ValidatedEnv } from './env.schema';
+
+@Injectable()
+export class AppConfigService {
+  constructor(private readonly configService: ConfigService<ValidatedEnv, true>) {}
+
+  get nodeEnv(): ValidatedEnv['NODE_ENV'] {
+    return this.configService.get('NODE_ENV', { infer: true });
+  }
+
+  get isProduction(): boolean {
+    return this.nodeEnv === 'production';
+  }
+
+  get isTest(): boolean {
+    return this.nodeEnv === 'test';
+  }
+
+  get appName(): string {
+    return this.configService.get('APP_NAME', { infer: true });
+  }
+
+  get appVersion(): string {
+    return this.configService.get('APP_VERSION', { infer: true });
+  }
+
+  get host(): string {
+    return this.configService.get('API_HOST', { infer: true });
+  }
+
+  get port(): number {
+    return this.configService.get('API_PORT', { infer: true });
+  }
+
+  get globalPrefix(): string {
+    return this.configService.get('API_GLOBAL_PREFIX', { infer: true });
+  }
+
+  get defaultVersion(): string {
+    return this.configService.get('API_DEFAULT_VERSION', { infer: true });
+  }
+
+  get webUrl(): string {
+    return this.configService.get('APP_WEB_URL', { infer: true });
+  }
+
+  get databaseUrl(): string {
+    return this.configService.get('DATABASE_URL', { infer: true });
+  }
+
+  get rlsEnabled(): boolean {
+    return this.configService.get('RLS_ENABLED', { infer: true });
+  }
+
+  get redisHost(): string {
+    return this.configService.get('REDIS_HOST', { infer: true });
+  }
+
+  get redisPort(): number {
+    return this.configService.get('REDIS_PORT', { infer: true });
+  }
+
+  get redisPassword(): string | undefined {
+    const value = this.configService.get('REDIS_PASSWORD', { infer: true });
+    return value && value.length > 0 ? value : undefined;
+  }
+
+  get redisDb(): number {
+    return this.configService.get('REDIS_DB', { infer: true });
+  }
+
+  get bullmqPrefix(): string {
+    return this.configService.get('BULLMQ_PREFIX', { infer: true });
+  }
+
+  get workerEnabled(): boolean {
+    return this.configService.get('WORKER_ENABLED', { infer: true });
+  }
+
+  get logLevel(): ValidatedEnv['LOG_LEVEL'] {
+    return this.configService.get('LOG_LEVEL', { infer: true });
+  }
+
+  get logPretty(): boolean {
+    return this.configService.get('LOG_PRETTY', { infer: true });
+  }
+
+  get swaggerEnabled(): boolean {
+    return this.configService.get('SWAGGER_ENABLED', { infer: true });
+  }
+
+  get corsOrigins(): string[] {
+    const raw = this.configService.get('CORS_ORIGINS', { infer: true });
+    return raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  get jwtAccessSecret(): string {
+    return this.configService.get('JWT_ACCESS_SECRET', { infer: true });
+  }
+
+  get jwtRefreshSecret(): string {
+    return this.configService.get('JWT_REFRESH_SECRET', { infer: true });
+  }
+
+  get jwtAccessTtlSeconds(): number {
+    return this.configService.get('JWT_ACCESS_TTL_SECONDS', { infer: true });
+  }
+
+  get jwtRefreshTtlSeconds(): number {
+    return this.configService.get('JWT_REFRESH_TTL_SECONDS', { infer: true });
+  }
+
+  get emailVerificationTtlMinutes(): number {
+    return this.configService.get('EMAIL_VERIFICATION_TTL_MINUTES', { infer: true });
+  }
+
+  get passwordResetTtlMinutes(): number {
+    return this.configService.get('PASSWORD_RESET_TTL_MINUTES', { infer: true });
+  }
+
+  get invitationTtlHours(): number {
+    return this.configService.get('INVITATION_TTL_HOURS', { infer: true });
+  }
+
+  get maxFailedLogins(): number {
+    return this.configService.get('AUTH_MAX_FAILED_LOGINS', { infer: true });
+  }
+
+  get lockoutMinutes(): number {
+    return this.configService.get('AUTH_LOCKOUT_MINUTES', { infer: true });
+  }
+
+  get cookieSecure(): boolean {
+    return this.configService.get('COOKIE_SECURE', { infer: true });
+  }
+
+  get cookieDomain(): string | undefined {
+    const value = this.configService.get('COOKIE_DOMAIN', { infer: true });
+    return value && value.length > 0 ? value : undefined;
+  }
+
+  get googleClientId(): string | undefined {
+    const value = this.configService.get('GOOGLE_OAUTH_CLIENT_ID', { infer: true });
+    return value && value.length > 0 ? value : undefined;
+  }
+
+  get googleClientSecret(): string | undefined {
+    const value = this.configService.get('GOOGLE_OAUTH_CLIENT_SECRET', { infer: true });
+    return value && value.length > 0 ? value : undefined;
+  }
+
+  get googleRedirectUri(): string | undefined {
+    const value = this.configService.get('GOOGLE_OAUTH_REDIRECT_URI', { infer: true });
+    return value && value.length > 0 ? value : undefined;
+  }
+
+  get errorMonitoringWebhookUrl(): string | undefined {
+    const value = this.configService.get('ERROR_MONITORING_WEBHOOK_URL', { infer: true });
+    return value && value.length > 0 ? value : undefined;
+  }
+
+  get slowRequestThresholdMs(): number {
+    return this.configService.get('SLOW_REQUEST_THRESHOLD_MS', { infer: true });
+  }
+}

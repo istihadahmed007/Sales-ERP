@@ -1,0 +1,58 @@
+import { BullModule } from '@nestjs/bullmq';
+import { DynamicModule, Global, Module, Provider } from '@nestjs/common';
+import { QUEUE_NAMES } from '@salesflow/shared';
+import { AppConfigService } from '../../config/app-config.service';
+import { AuthMailerProcessor } from './processors/auth-mailer.processor';
+import { SystemTasksProcessor } from './processors/system-tasks.processor';
+import { QueueService } from './queue.service';
+
+@Global()
+@Module({})
+export class QueueModule {
+  static register(): DynamicModule {
+    const workerEnabled = process.env.WORKER_ENABLED !== 'false';
+    const providers: Provider[] = [QueueService];
+    if (workerEnabled && process.env.NODE_ENV !== 'test') {
+      providers.push(SystemTasksProcessor, AuthMailerProcessor);
+    }
+
+    return {
+      module: QueueModule,
+      imports: [
+        BullModule.forRootAsync({
+          inject: [AppConfigService],
+          useFactory: (appConfig: AppConfigService) => ({
+            prefix: appConfig.bullmqPrefix,
+            connection: {
+              host: appConfig.redisHost,
+              port: appConfig.redisPort,
+              password: appConfig.redisPassword,
+              db: appConfig.redisDb,
+              lazyConnect: true,
+              maxRetriesPerRequest: null,
+              enableReadyCheck: false,
+              retryStrategy: appConfig.isTest
+                ? () => null
+                : (times: number) => Math.min(times * 250, 3000),
+            },
+            defaultJobOptions: {
+              attempts: 3,
+              backoff: {
+                type: 'exponential',
+                delay: 1000,
+              },
+            },
+          }),
+        }),
+        BullModule.registerQueue(
+          { name: QUEUE_NAMES.SYSTEM_TASKS },
+          { name: QUEUE_NAMES.AUTH_MAILER },
+          { name: QUEUE_NAMES.DOMAIN_EVENTS },
+          { name: QUEUE_NAMES.WORKFLOW_AUTOMATION },
+        ),
+      ],
+      providers,
+      exports: [BullModule, QueueService],
+    };
+  }
+}

@@ -1,0 +1,36 @@
+FROM node:24-alpine AS base
+WORKDIR /app
+RUN apk add --no-cache openssl libc6-compat
+
+FROM base AS deps
+COPY package.json package-lock.json* ./
+COPY packages/shared/package.json packages/shared/package.json
+COPY packages/contracts/package.json packages/contracts/package.json
+COPY apps/api/package.json apps/api/package.json
+COPY apps/web/package.json apps/web/package.json
+RUN npm ci
+
+FROM deps AS build
+COPY tsconfig.base.json ./
+COPY packages/ packages/
+COPY apps/api/ apps/api/
+RUN npm run build:packages
+RUN npm run db:generate --workspace=@salesflow/api
+RUN npm run build --workspace=@salesflow/api
+
+FROM base AS runner
+ENV NODE_ENV=production
+WORKDIR /app
+COPY --from=build --chown=node:node /app/node_modules ./node_modules
+COPY --from=build --chown=node:node /app/packages ./packages
+COPY --from=build --chown=node:node /app/apps/api/package.json ./apps/api/package.json
+COPY --from=build --chown=node:node /app/apps/api/dist ./apps/api/dist
+COPY --from=build --chown=node:node /app/apps/api/prisma ./apps/api/prisma
+
+USER node
+EXPOSE 4000
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=25s --retries=5 \
+  CMD wget -qO- http://127.0.0.1:4000/api/health/ready || exit 1
+
+CMD ["sh", "-c", "npx --workspace=@salesflow/api prisma migrate deploy && node apps/api/dist/main.js"]

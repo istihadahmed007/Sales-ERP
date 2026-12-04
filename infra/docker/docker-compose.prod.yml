@@ -1,0 +1,70 @@
+# Production override: require external .env.production, lock down internal DB/Redis ports,
+# enforce log rotation, and enable automated compressed PostgreSQL backups under --profile backup.
+services:
+  postgres:
+    ports: !reset []
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  redis:
+    ports: !reset []
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  api:
+    env_file:
+      - ../../.env.production
+    environment:
+      NODE_ENV: production
+      SWAGGER_ENABLED: "false"
+      LOG_PRETTY: "false"
+      LOG_LEVEL: info
+      RLS_ENABLED: "true"
+      COOKIE_SECURE: "true"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "10"
+
+  web:
+    env_file:
+      - ../../.env.production
+    environment:
+      NODE_ENV: production
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "10"
+
+  postgres-backup:
+    image: postgres:16-alpine
+    container_name: salesflow-postgres-backup
+    profiles: ["backup"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - ../../.env.production
+    volumes:
+      - ../../backups:/backups
+    entrypoint:
+      - sh
+      - -c
+      - |
+        while true; do
+          TS=$$(date -u +"%Y%m%dT%H%M%SZ")
+          OUT="/backups/salesflow-$$TS.dump"
+          PGPASSWORD="$$POSTGRES_PASSWORD" pg_dump -h postgres -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -Fc -f "$$OUT" && \
+          sha256sum "$$OUT" > "$$OUT.sha256" && \
+          find /backups -name "salesflow-*.dump*" -mtime +14 -delete
+          sleep 86400
+        done

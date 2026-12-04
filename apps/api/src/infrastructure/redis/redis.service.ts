@@ -1,0 +1,63 @@
+import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import Redis from 'ioredis';
+import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
+import { AppConfigService } from '../../config/app-config.service';
+
+@Injectable()
+export class RedisService implements OnModuleInit, OnModuleDestroy {
+  private readonly client: Redis;
+
+  constructor(
+    @InjectPinoLogger(RedisService.name)
+    private readonly logger: PinoLogger,
+    private readonly appConfig: AppConfigService,
+  ) {
+    this.client = new Redis({
+      host: this.appConfig.redisHost,
+      port: this.appConfig.redisPort,
+      password: this.appConfig.redisPassword,
+      db: this.appConfig.redisDb,
+      lazyConnect: true,
+      maxRetriesPerRequest: 2,
+      retryStrategy: (times) => Math.min(times * 250, 3000),
+    });
+
+    this.client.on('error', (err) => {
+      this.logger.warn({ err: err.message }, 'Redis client connection error');
+    });
+
+    this.client.on('ready', () => {
+      this.logger.info('Redis client ready');
+    });
+  }
+
+  async onModuleInit(): Promise<void> {
+    try {
+      await this.client.connect();
+    } catch (error) {
+      this.logger.warn(
+        { err: error instanceof Error ? error.message : error },
+        'Initial Redis connection failed; readiness probe will report down until reachable',
+      );
+    }
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    try {
+      await this.client.quit();
+    } catch {
+      this.client.disconnect();
+    }
+  }
+
+  getClient(): Redis {
+    return this.client;
+  }
+
+  async ping(): Promise<string> {
+    if (this.client.status === 'wait') {
+      await this.client.connect();
+    }
+    return this.client.ping();
+  }
+}

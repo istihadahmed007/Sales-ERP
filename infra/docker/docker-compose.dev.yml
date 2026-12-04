@@ -1,0 +1,8 @@
+# Development override: expose local DB/Redis and keep dev logging friendly
+services:
+  api:
+    environment:
+      NODE_ENV: development
+      LOG_LEVEL: debug
+      LOG_PRETTY: "false"
+      SWAGGER_ENABLED: "true"
