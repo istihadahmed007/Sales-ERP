@@ -8,6 +8,20 @@ SalesFlow ERP supports three explicit runtime profiles driven by `NODE_ENV`:
 
 ---
 
+## Google OAuth Setup
+
+Google sign-in is optional until credentials are configured. To enable it, create a Google OAuth 2.0 **Web application** client in Google Cloud Console and configure all three API environment values:
+
+- `GOOGLE_OAUTH_CLIENT_ID`: the Web application client ID.
+- `GOOGLE_OAUTH_CLIENT_SECRET`: the Web application client secret (server-side only; never use a `NEXT_PUBLIC_` variable).
+- `GOOGLE_OAUTH_REDIRECT_URI`: the exact web BFF callback URL registered in Google Cloud Console.
+
+Local callback: `http://localhost:3000/api/auth/google/callback`
+
+Production callback: `https://YOUR_WEB_DOMAIN/api/auth/google/callback`
+
+The redirect URI must match exactly in Google Cloud Console and the API environment. The web BFF handles the callback and writes its own HttpOnly refresh cookie. The API uses Redis for one-time PKCE state; production Google OAuth fails closed when Redis is unavailable.
+
 ## Configuration Precedence & Docker Compose Separation
 
 1. Process environment variables (CI/CD secrets manager, host environment)
