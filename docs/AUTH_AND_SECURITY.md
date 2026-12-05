@@ -5,8 +5,10 @@
 - **Password Hashing**: Argon2id (`m=65536`, `t=3`, `p=1`, 16-byte random salt, 32-byte tag) via Node's native `crypto.argon2`, verified in constant time (`crypto.timingSafeEqual`).
 - **Email Verification & Password Recovery**: Cryptographically random 32-byte URL-safe tokens hashed with SHA-256 (`auth_tokens`) and dispatched asynchronously over BullMQ (`auth-mailer`). Tokens are single-use and short-lived.
 - **Google OAuth**:
-  - Web PKCE flow (`GET /api/v1/auth/oauth/google` → `GET /api/v1/auth/oauth/google/callback`) with Redis-backed CSRF `state` and `S256` code challenge.
-  - Native mobile / client flow (`POST /api/v1/auth/oauth/google/id-token`) verifying Google ID tokens cryptographically against Google's JWKS (`https://www.googleapis.com/oauth2/v3/certs`), requiring `email_verified: true`.
+  - Web sign-in starts at the same-origin Next.js BFF route `GET /api/auth/google`, which obtains a PKCE authorization URL from the API and redirects to Google.
+  - Google redirects to `/api/auth/google/callback` on the web origin. The BFF validates its HttpOnly, SameSite=Lax state cookie, then calls the API callback server-to-server. The API consumes the one-time Redis-backed state, verifies PKCE and the OIDC nonce, exchanges the authorization code, and verifies the Google ID token against Google's JWKS (`https://www.googleapis.com/oauth2/v3/certs`) with issuer, audience, signature and `email_verified: true` checks.
+  - The BFF keeps the refresh token in its HttpOnly cookie and redirects to the application; the browser restores its access session through the normal BFF refresh route. The raw refresh token is not exposed to browser JavaScript.
+  - Native mobile / client flow (`POST /api/v1/auth/oauth/google/id-token`) continues to verify Google ID tokens cryptographically against Google's JWKS and requires `email_verified: true`.
 - **Access & Refresh Tokens**:
   - Distinct HS256 signing secrets (`JWT_ACCESS_SECRET` ≠ `JWT_REFRESH_SECRET`) and explicit `tokenType` claims (`access` vs `refresh`).
   - Refresh tokens are bound to `user_sessions` (`tokenFamilyId`, `generation`, SHA-256 `refreshTokenHash`).

@@ -101,6 +101,7 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle({ default: { limit: authLimit, ttl: authTtl } })
   @Get('oauth/google')
   @ApiOperation({ summary: 'Generate Google OAuth PKCE authorization URL' })
   beginGoogleOAuth() {
@@ -108,6 +109,7 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle({ default: { limit: authLimit, ttl: authTtl } })
   @Get('oauth/google/callback')
   @ApiOperation({ summary: 'Handle Google OAuth authorization code callback' })
   async googleOAuthCallback(
@@ -116,8 +118,8 @@ export class AuthController {
     @Req() req: RequestWithContext,
     @Res({ passthrough: true }) res: Response,
   ) {
-    if (!code || !state) {
-      throw new BadRequestException('Missing code or state parameter');
+    if (!code || !state || code.length > 4096 || state.length > 256) {
+      throw new BadRequestException('Missing or invalid OAuth code/state parameter');
     }
     const authResult = await this.authService.completeGoogleOAuthCallback(
       code,

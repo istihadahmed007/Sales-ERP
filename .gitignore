@@ -10,15 +10,11 @@ build/
 out/
 *.tsbuildinfo
 
-# Environment & secrets
+# Environment & secrets (only committed *.example templates are allowed)
 .env
-.env.local
-.env.*.local
-.env.production
+.env.*
 !.env.example
-!.env.development.example
-!.env.test.example
-!.env.production.example
+!.env.*.example
 google-services.json
 
 # Logs & runtime
