@@ -17,6 +17,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       port: this.appConfig.redisPort,
       password: this.appConfig.redisPassword,
       db: this.appConfig.redisDb,
+      ...(this.appConfig.redisTls ? { tls: {} } : {}),
       lazyConnect: true,
       maxRetriesPerRequest: 2,
       retryStrategy: (times) => Math.min(times * 250, 3000),

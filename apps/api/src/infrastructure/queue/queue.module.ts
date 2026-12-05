@@ -10,7 +10,9 @@ import { QueueService } from './queue.service';
 @Module({})
 export class QueueModule {
   static register(): DynamicModule {
-    const workerEnabled = process.env.WORKER_ENABLED !== 'false';
+    const workerEnabled = process.env.VERCEL
+      ? process.env.WORKER_ENABLED === 'true'
+      : process.env.WORKER_ENABLED !== 'false';
     const providers: Provider[] = [QueueService];
     if (workerEnabled && process.env.NODE_ENV !== 'test') {
       providers.push(SystemTasksProcessor, AuthMailerProcessor);
@@ -28,6 +30,7 @@ export class QueueModule {
               port: appConfig.redisPort,
               password: appConfig.redisPassword,
               db: appConfig.redisDb,
+              ...(appConfig.redisTls ? { tls: {} } : {}),
               lazyConnect: true,
               maxRetriesPerRequest: null,
               enableReadyCheck: false,

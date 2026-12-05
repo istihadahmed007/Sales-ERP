@@ -87,16 +87,17 @@ import { WorkflowsModule } from './modules/workflows/workflows.module';
               branchId: ctxReq.tenantContext?.branchId,
             };
           },
-          transport: appConfig.logPretty
-            ? {
-                target: 'pino-pretty',
-                options: {
-                  colorize: true,
-                  singleLine: true,
-                  translateTime: 'SYS:standard',
-                },
-              }
-            : undefined,
+          transport:
+            appConfig.logPretty && !appConfig.isProduction
+              ? {
+                  target: 'pino-pretty',
+                  options: {
+                    colorize: true,
+                    singleLine: true,
+                    translateTime: 'SYS:standard',
+                  },
+                }
+              : undefined,
         },
       }),
     }),

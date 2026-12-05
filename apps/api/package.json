@@ -3,10 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "description": "SalesFlow ERP NestJS Modular Monolith API",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "main": "dist/main.js",
   "scripts": {
     "prebuild": "npm run build --prefix ../../packages/shared && npm run build --prefix ../../packages/contracts && npx prisma generate",
-    "build": "nest build",
+    "build": "nest build && node scripts/bundle-dist.mjs",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "dev": "nest start --watch",
     "start": "node dist/main",

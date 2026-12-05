@@ -182,7 +182,14 @@ export function validateProductionEnv(env, options = {}) {
     );
   }
 
-  const redisPass = env.REDIS_PASSWORD ?? '';
+  let redisPass = env.REDIS_PASSWORD ?? '';
+  if (!redisPass && env.REDIS_URL) {
+    try {
+      redisPass = decodeURIComponent(new URL(env.REDIS_URL).password || '');
+    } catch {
+      redisPass = '';
+    }
+  }
   const redisOk = redisPass.length >= 12 && !hasWeakOrPlaceholderSecret(redisPass);
   recordCheck(
     'REDIS_PASSWORD',

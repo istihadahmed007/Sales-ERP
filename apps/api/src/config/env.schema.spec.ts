@@ -163,4 +163,27 @@ describe('validateEnv', () => {
       }),
     ).toThrow(/DATABASE_URL.*SWAGGER_ENABLED.*CORS_ORIGINS/);
   });
+
+  it('supports rediss:// REDIS_URL in production and rejects malformed REDIS_URL values', () => {
+    const parsed = validateEnv({
+      ...baseEnv,
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgresql://sf_prod_user:Str0ngProdDbPass!2026@db.internal:5432/salesflow_prod',
+      REDIS_URL: 'rediss://default:UpstashStr0ngRedisPass!2026@us1-redis.upstash.io:6379/0',
+      JWT_ACCESS_SECRET: prodAccess,
+      JWT_REFRESH_SECRET: prodRefresh,
+      CORS_ORIGINS: 'https://erp.acme-corp.com',
+      COOKIE_SECURE: 'true',
+      SWAGGER_ENABLED: 'false',
+    });
+
+    expect(parsed.REDIS_URL).toContain('rediss://');
+
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        REDIS_URL: 'http://not-redis:6379',
+      }),
+    ).toThrow(/REDIS_URL/);
+  });
 });

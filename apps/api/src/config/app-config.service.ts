@@ -54,21 +54,58 @@ export class AppConfigService {
     return this.configService.get('RLS_ENABLED', { infer: true });
   }
 
+  private get parsedRedisUrl(): URL | null {
+    const raw = this.configService.get('REDIS_URL', { infer: true });
+    if (!raw) return null;
+    try {
+      return new URL(raw);
+    } catch {
+      return null;
+    }
+  }
+
   get redisHost(): string {
-    return this.configService.get('REDIS_HOST', { infer: true });
+    return this.parsedRedisUrl?.hostname || this.configService.get('REDIS_HOST', { infer: true });
   }
 
   get redisPort(): number {
+    const portStr = this.parsedRedisUrl?.port;
+    if (portStr) {
+      const parsedPort = Number(portStr);
+      if (Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535) {
+        return parsedPort;
+      }
+    }
     return this.configService.get('REDIS_PORT', { infer: true });
   }
 
   get redisPassword(): string | undefined {
+    const urlPassword = this.parsedRedisUrl?.password
+      ? decodeURIComponent(this.parsedRedisUrl.password)
+      : undefined;
+    if (urlPassword && urlPassword.length > 0) {
+      return urlPassword;
+    }
     const value = this.configService.get('REDIS_PASSWORD', { infer: true });
     return value && value.length > 0 ? value : undefined;
   }
 
   get redisDb(): number {
+    const pathname = this.parsedRedisUrl?.pathname?.replace(/^\//, '');
+    if (pathname && /^\d+$/.test(pathname)) {
+      const parsedDb = Number(pathname);
+      if (parsedDb >= 0 && parsedDb <= 15) {
+        return parsedDb;
+      }
+    }
     return this.configService.get('REDIS_DB', { infer: true });
+  }
+
+  get redisTls(): boolean {
+    return (
+      Boolean(this.configService.get('REDIS_TLS', { infer: true })) ||
+      this.parsedRedisUrl?.protocol === 'rediss:'
+    );
   }
 
   get bullmqPrefix(): string {

@@ -59,6 +59,8 @@ export const EnvSchema = z
     REDIS_PORT: z.coerce.number().int().min(1).max(65535).default(6379),
     REDIS_PASSWORD: z.string().optional().default(''),
     REDIS_DB: z.coerce.number().int().min(0).max(15).default(0),
+    REDIS_URL: z.string().trim().optional().default(''),
+    REDIS_TLS: booleanStringSchema.default(false),
 
     BULLMQ_PREFIX: z.string().trim().min(1).default('salesflow'),
     WORKER_ENABLED: booleanStringSchema.default(true),
@@ -175,6 +177,26 @@ export const EnvSchema = z
       }
     }
 
+    if (env.REDIS_URL) {
+      let parsedRedisUrl: URL | null = null;
+      try {
+        parsedRedisUrl = new URL(env.REDIS_URL);
+      } catch {
+        parsedRedisUrl = null;
+      }
+      if (
+        !parsedRedisUrl ||
+        !['redis:', 'rediss:'].includes(parsedRedisUrl.protocol) ||
+        !parsedRedisUrl.hostname
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['REDIS_URL'],
+          message: 'REDIS_URL must be a valid redis:// or rediss:// connection string',
+        });
+      }
+    }
+
     if (env.NODE_ENV === 'production') {
       if (hasPlaceholderSecret(env.DATABASE_URL)) {
         ctx.addIssue({
@@ -184,13 +206,22 @@ export const EnvSchema = z
         });
       }
 
-      if (!env.REDIS_PASSWORD || env.REDIS_PASSWORD.trim().length < 12) {
+      let effectiveRedisPassword = env.REDIS_PASSWORD?.trim() ?? '';
+      if (!effectiveRedisPassword && env.REDIS_URL) {
+        try {
+          effectiveRedisPassword = decodeURIComponent(new URL(env.REDIS_URL).password || '').trim();
+        } catch {
+          effectiveRedisPassword = '';
+        }
+      }
+
+      if (!effectiveRedisPassword || effectiveRedisPassword.length < 12) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['REDIS_PASSWORD'],
           message: 'Production requires REDIS_PASSWORD of at least 12 characters',
         });
-      } else if (hasPlaceholderSecret(env.REDIS_PASSWORD)) {
+      } else if (hasPlaceholderSecret(effectiveRedisPassword)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['REDIS_PASSWORD'],

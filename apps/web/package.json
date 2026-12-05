@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "description": "SalesFlow ERP Next.js Web Shell",
+  "engines": {
+    "node": ">=22.12.0"
+  },
   "scripts": {
     "dev": "next dev --port 3000",
     "prebuild": "npm run build --prefix ../../packages/shared && npm run build --prefix ../../packages/contracts",
