@@ -2,7 +2,7 @@ import { getQueueToken } from '@nestjs/bullmq';
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { QUEUE_NAMES } from '@salesflow/shared';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
@@ -52,10 +52,14 @@ describe('Authentication, Multi-Tenant Authorization & Security (e2e)', () => {
       authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=test-state',
       state: 'test-state',
     })),
-    exchangeAuthorizationCode: jest.fn(async (code: string) => {
+    exchangeAuthorizationCode: jest.fn(async (code: string, state: string) => {
+      const { BadRequestException, UnauthorizedException } = await import('@nestjs/common');
+      if (state !== 'test-state' && !state.startsWith('valid-')) {
+        throw new BadRequestException('Invalid or expired OAuth state parameter');
+      }
       const profile = fakeGoogleProfiles.get(code);
       if (!profile) {
-        throw new Error('Invalid code');
+        throw new UnauthorizedException('Invalid Google ID token');
       }
       return profile;
     }),
@@ -77,6 +81,9 @@ describe('Authentication, Multi-Tenant Authorization & Security (e2e)', () => {
     process.env.SWAGGER_ENABLED = 'false';
     process.env.RLS_ENABLED = 'true';
     process.env.AUTH_RATE_LIMIT_MAX = '500';
+    process.env.DATABASE_URL ||= 'postgresql://127.0.0.1:5432/salesflow_e2e_mock?schema=public';
+    process.env.JWT_ACCESS_SECRET ||= randomBytes(32).toString('hex');
+    process.env.JWT_REFRESH_SECRET ||= randomBytes(32).toString('hex');
 
     prisma = new InMemoryPrismaService();
 
@@ -355,6 +362,180 @@ describe('Authentication, Multi-Tenant Authorization & Security (e2e)', () => {
     await request(server)
       .get('/api/v1/me')
       .set('Authorization', `Bearer ${oauthRes2.body.data.accessToken}`)
+      .expect(401);
+
+    // Expired refresh token rejected
+    const expiredRefresh = await tokenService.signRefreshToken({
+      userId: user.id,
+      sessionId: oauthRes2.body.data.sessionId,
+      familyId: 'fam-expired',
+      generation: 1,
+      tokenVersion: 1,
+      ttlSeconds: -30,
+    });
+    await request(server)
+      .post('/api/v1/auth/refresh')
+      .send({ refreshToken: expiredRefresh.token })
+      .expect(401);
+
+    // Google OAuth web callback flow: new account creation, invalid state/token, existing linking, duplicate prevention, suspension & admin boundary
+    const startOAuthRes = await request(server).get('/api/v1/auth/oauth/google').expect(200);
+    expect(startOAuthRes.body.data.authorizationUrl).toContain('https://accounts.google.com/o/oauth2/v2/auth');
+    expect(startOAuthRes.body.data.state).toBe('test-state');
+
+    // Invalid OAuth state & invalid token rejected
+    await request(server)
+      .get('/api/v1/auth/oauth/google/callback?code=any-code&state=invalid-state')
+      .expect(400);
+    await request(server)
+      .get('/api/v1/auth/oauth/google/callback?code=bad-google-code&state=test-state')
+      .expect(401);
+    await request(server)
+      .post('/api/v1/auth/oauth/google/id-token')
+      .send({ idToken: 'invalid-google-id-token-payload', deviceType: 'ANDROID' })
+      .expect(401);
+
+    // New Google account creation via web callback
+    fakeGoogleProfiles.set('code-new-google', {
+      sub: 'google-sub-web-100',
+      email: 'new.google.user@acme.example',
+      emailVerified: true,
+      givenName: 'Nora',
+      familyName: 'Google',
+      name: 'Nora Google',
+      picture: 'https://lh3.googleusercontent.com/a/nora-pic',
+    });
+
+    const newGoogleRes = await request(server)
+      .get('/api/v1/auth/oauth/google/callback?code=code-new-google&state=test-state')
+      .expect(200);
+    expect(newGoogleRes.body.data.user.email).toBe('new.google.user@acme.example');
+    expect(newGoogleRes.body.data.user.avatarUrl).toBe('https://lh3.googleusercontent.com/a/nora-pic');
+    expect(newGoogleRes.body.data.user.emailVerified).toBe(true);
+    expect(newGoogleRes.body.data.user.isPlatformOperator).toBe(false);
+    const rawSetCookie = newGoogleRes.headers['set-cookie'] as string | string[] | undefined;
+    const serializedSetCookie = Array.isArray(rawSetCookie) ? rawSetCookie.join(';') : String(rawSetCookie ?? '');
+    expect(serializedSetCookie).toContain('sf_refresh_token=');
+
+    // Ordinary Google user must be denied platform-admin endpoints
+    await request(server)
+      .get('/api/v1/platform-admin/me')
+      .set('Authorization', `Bearer ${newGoogleRes.body.data.accessToken}`)
+      .expect(403);
+
+    // Repeat sign-in with same Google sub (even if email changed) must NOT create a duplicate user
+    fakeGoogleProfiles.set('code-repeat-google', {
+      sub: 'google-sub-web-100',
+      email: 'nora.updated@acme.example',
+      emailVerified: true,
+      givenName: 'Nora',
+      familyName: 'Google',
+      name: 'Nora Google',
+      picture: 'https://lh3.googleusercontent.com/a/nora-pic-v2',
+    });
+    const usersBeforeRepeat = prisma.state.users.length;
+    const repeatGoogleRes = await request(server)
+      .get('/api/v1/auth/oauth/google/callback?code=code-repeat-google&state=test-state')
+      .expect(200);
+    expect(repeatGoogleRes.body.data.user.id).toBe(newGoogleRes.body.data.user.id);
+    expect(repeatGoogleRes.body.data.user.avatarUrl).toBe('https://lh3.googleusercontent.com/a/nora-pic-v2');
+    expect(prisma.state.users.length).toBe(usersBeforeRepeat);
+
+    // Existing verified email/password account linking preserves profile & avoids duplicate user
+    await registerAndVerifyUser('linked.owner@acme.example', 'LinkedPass#2026', 'Liam', 'Linked');
+    const existingRow = prisma.state.users.find((u) => u.email === 'linked.owner@acme.example')!;
+    const usersBeforeLink = prisma.state.users.length;
+    const linkExistingProfile: VerifiedGoogleProfile = {
+      sub: 'google-sub-link-200',
+      email: 'linked.owner@acme.example',
+      emailVerified: true,
+      givenName: 'GoogleLiam',
+      familyName: 'Ignored',
+      name: 'Google Liam',
+      picture: 'https://lh3.googleusercontent.com/a/liam-pic',
+    };
+    fakeGoogleProfiles.set('code-link-existing', linkExistingProfile);
+    fakeGoogleProfiles.set('valid-id-token-link-existing', linkExistingProfile);
+    const linkedRes = await request(server)
+      .get('/api/v1/auth/oauth/google/callback?code=code-link-existing&state=test-state')
+      .expect(200);
+    expect(linkedRes.body.data.user.id).toBe(existingRow.id);
+    expect(linkedRes.body.data.user.displayName).toBe('Liam Linked');
+    expect(linkedRes.body.data.user.avatarUrl).toBe('https://lh3.googleusercontent.com/a/liam-pic');
+    expect(prisma.state.users.length).toBe(usersBeforeLink);
+
+    // Different Google sub attempting to claim already-linked email is blocked with 409 Conflict
+    fakeGoogleProfiles.set('code-conflict-sub', {
+      sub: 'google-sub-different-999',
+      email: 'linked.owner@acme.example',
+      emailVerified: true,
+    });
+    await request(server)
+      .get('/api/v1/auth/oauth/google/callback?code=code-conflict-sub&state=test-state')
+      .expect(409);
+
+    // Pre-hijack defense: unverified password registration linked by verified Google OAuth clears unverified password
+    await request(server)
+      .post('/api/v1/auth/register')
+      .send({ email: 'prehijack@acme.example', password: 'AttackerPassword#2026', firstName: 'Attacker', lastName: 'User' })
+      .expect(201);
+    fakeGoogleProfiles.set('code-prehijack-owner', {
+      sub: 'google-sub-real-owner-300',
+      email: 'prehijack@acme.example',
+      emailVerified: true,
+      givenName: 'True',
+      familyName: 'Owner',
+    });
+    await request(server)
+      .get('/api/v1/auth/oauth/google/callback?code=code-prehijack-owner&state=test-state')
+      .expect(200);
+    await request(server)
+      .post('/api/v1/auth/login')
+      .send({ email: 'prehijack@acme.example', password: 'AttackerPassword#2026' })
+      .expect(401);
+
+    // Suspended accounts are blocked across password login, password reset, and Google OAuth
+    const beforeSuspMail = sentEmails.length;
+    await request(server)
+      .post('/api/v1/auth/forgot-password')
+      .send({ email: 'linked.owner@acme.example' })
+      .expect(200);
+    const suspResetMail = sentEmails.slice(beforeSuspMail).find((m) => m.payload.template === 'password-reset');
+    const suspResetToken = extractTokenFromActionUrl(suspResetMail!.payload.actionUrl);
+
+    const suspendedTarget = prisma.state.users.find((u) => u.email === 'linked.owner@acme.example')!;
+    suspendedTarget.status = 'SUSPENDED' as never;
+    await request(server)
+      .post('/api/v1/auth/reset-password')
+      .send({ token: suspResetToken, newPassword: 'ReactivateAttempt#2026' })
+      .expect(403);
+    expect(
+      prisma.state.users.find((u) => u.email === 'linked.owner@acme.example')?.status,
+    ).toBe('SUSPENDED');
+    await request(server)
+      .post('/api/v1/auth/login')
+      .send({ email: 'linked.owner@acme.example', password: 'LinkedPass#2026' })
+      .expect(403);
+    await request(server)
+      .get('/api/v1/auth/oauth/google/callback?code=code-link-existing&state=test-state')
+      .expect(403);
+    await request(server)
+      .post('/api/v1/auth/oauth/google/id-token')
+      .send({ idToken: 'valid-id-token-link-existing', deviceType: 'ANDROID' })
+      .expect(403);
+
+    // Logout revokes active session immediately
+    await request(server)
+      .post('/api/v1/auth/logout')
+      .set('Authorization', `Bearer ${repeatGoogleRes.body.data.accessToken}`)
+      .expect(200);
+    await request(server)
+      .get('/api/v1/me')
+      .set('Authorization', `Bearer ${repeatGoogleRes.body.data.accessToken}`)
+      .expect(401);
+    await request(server)
+      .post('/api/v1/auth/refresh')
+      .send({ refreshToken: repeatGoogleRes.body.data.refreshToken })
       .expect(401);
 
     // Verify unused rsa helper imported cleanly if needed

@@ -13,10 +13,18 @@ const FORBIDDEN_SECRET_PATTERNS = [
   'change-me',
   'changeme',
   'local-development',
+  'automated-test-suite',
+  'ci-access-secret',
+  'ci-refresh-secret',
   'salesflow_dev',
+  'salesflow_ci_',
   'dev-jwt-secret',
   'dev-secret',
   'test-secret',
+  '9e4a1b8c7d6f5023',
+  '3b7c2f8a1e9d4065',
+  '9a7c4e1b8f2d6a03',
+  '4f2b8d6e0a1c9e3b',
   'example',
   'postgres:postgres',
 ];
@@ -236,6 +244,41 @@ export function validateProductionEnv(env, options = {}) {
       urlKey,
       ok,
       ok ? val : `must be an explicit HTTPS non-example production URL (got "${val || 'unset'}")`,
+    );
+  }
+
+  const googleId = (env.GOOGLE_OAUTH_CLIENT_ID ?? '').trim();
+  const googleSecret = (env.GOOGLE_OAUTH_CLIENT_SECRET ?? '').trim();
+  const googleRedirect = (env.GOOGLE_OAUTH_REDIRECT_URI ?? '').trim();
+  const googleConfiguredCount = [googleId, googleSecret, googleRedirect].filter(Boolean).length;
+  if (googleConfiguredCount === 0) {
+    recordCheck('GOOGLE_OAUTH', true, 'disabled (optional; all three variables unset)');
+  } else if (googleConfiguredCount !== 3) {
+    recordCheck(
+      'GOOGLE_OAUTH',
+      false,
+      'must configure GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI together',
+    );
+  } else {
+    const googleCredsOk =
+      !hasWeakOrPlaceholderSecret(googleId) && !hasWeakOrPlaceholderSecret(googleSecret);
+    let googleRedirectOk = false;
+    try {
+      const parsedRedirect = new URL(googleRedirect);
+      googleRedirectOk =
+        parsedRedirect.protocol === 'https:' &&
+        !googleRedirect.includes('localhost') &&
+        !googleRedirect.includes('127.0.0.1') &&
+        !googleRedirect.toLowerCase().includes('.example.');
+    } catch {
+      googleRedirectOk = false;
+    }
+    recordCheck(
+      'GOOGLE_OAUTH',
+      googleCredsOk && googleRedirectOk,
+      googleCredsOk && googleRedirectOk
+        ? `configured with HTTPS callback (${googleRedirect})`
+        : 'must use real Google OAuth credentials and an explicit HTTPS non-example callback URL',
     );
   }
 

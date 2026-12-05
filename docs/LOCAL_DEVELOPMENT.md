@@ -39,7 +39,10 @@ npm run build
    npm run db:migrate:deploy
    npm run db:seed
    ```
-   Optional: promote a seeded/operator account for `/api/v1/system/*` testing by setting `is_platform_operator = true` in `users` via SQL or seed helper.
+   One-time Platform Super Admin bootstrap (promotes an already-registered, email-verified `ACTIVE` user; fails closed if any administrator already exists):
+   ```bash
+   npm run admin:bootstrap -- --email admin@yourcompany.com
+   ```
 4. **Start dev processes**:
    ```bash
    npm run dev

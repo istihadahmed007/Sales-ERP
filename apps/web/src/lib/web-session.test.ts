@@ -4,12 +4,20 @@ import {
   assertSameOriginRequest,
   buildAuthSessionCookies,
   buildClearSessionCookies,
+  coalesceRefreshRequest,
+  forwardPublicAuthPost,
   sanitizeAuthPayloadForBrowser,
   validateDoubleSubmitCsrf,
   WEB_CSRF_COOKIE,
   WEB_CSRF_HEADER,
   WEB_REFRESH_COOKIE,
 } from './bff-auth.ts';
+import {
+  normalizeUserNextPath,
+  postPublicAuthJson,
+  resolveAuthErrorMessage,
+  resolveAuthNoticeMessage,
+} from '../components/auth/auth-feedback.ts';
 import { apiRequest } from './crm-client.ts';
 import { configureSessionBridge, WebSessionManager } from './web-session.ts';
 
@@ -282,5 +290,294 @@ test('WebSessionManager invalidates active session cleanly when refresh fails (r
     configureSessionBridge(null);
     globalThis.fetch = originalFetch;
     manager.dispose();
+  }
+});
+
+test('forwardPublicAuthPost proxies registration via BFF and handles unreachable or non-JSON upstream errors', async () => {
+  // 1. Cross-origin request is blocked with 403
+  const crossOriginReq = new Request('https://erp.example.com/api/auth/register', {
+    method: 'POST',
+    headers: {
+      host: 'erp.example.com',
+      origin: 'https://evil.example',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ email: 'a@b.com' }),
+  });
+  const blocked = await forwardPublicAuthPost(crossOriginReq, {
+    upstreamPath: '/api/v1/auth/register',
+  });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.status, 403);
+
+  // 2. Malformed JSON request returns 400
+  const badJsonReq = new Request('https://erp.example.com/api/auth/register', {
+    method: 'POST',
+    headers: {
+      host: 'erp.example.com',
+      origin: 'https://erp.example.com',
+      'content-type': 'application/json',
+    },
+    body: '{not-valid-json',
+  });
+  const badJson = await forwardPublicAuthPost(badJsonReq, {
+    upstreamPath: '/api/v1/auth/register',
+  });
+  assert.equal(badJson.ok, false);
+  assert.equal(badJson.status, 400);
+
+  // 3. Network failure reaching upstream API returns 503 SERVICE_UNAVAILABLE
+  const validReq = () =>
+    new Request('https://erp.example.com/api/auth/register', {
+      method: 'POST',
+      headers: {
+        host: 'erp.example.com',
+        origin: 'https://erp.example.com',
+        'content-type': 'application/json',
+        'x-forwarded-for': '203.0.113.10',
+        'user-agent': 'SalesFlow-Test/1.0',
+      },
+      body: JSON.stringify({ email: 'new@erp.test', password: 'StrongPassword#2026' }),
+    });
+
+  const unreachable = await forwardPublicAuthPost(validReq(), {
+    upstreamPath: '/api/v1/auth/register',
+    unreachableMessage: 'Registration API is unreachable',
+    fetchImpl: async () => {
+      throw new Error('connect ECONNREFUSED 127.0.0.1:4000');
+    },
+  });
+  assert.equal(unreachable.ok, false);
+  assert.equal(unreachable.status, 503);
+  assert.deepEqual(unreachable.payload, {
+    success: false,
+    error: {
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Registration API is unreachable',
+      statusCode: 503,
+    },
+  });
+
+  // 4. Non-JSON HTML response (e.g. proxy misroute or HTML 502) does not throw SyntaxError
+  const htmlBadGateway = await forwardPublicAuthPost(validReq(), {
+    upstreamPath: '/api/v1/auth/register',
+    fallbackErrorCode: 'REGISTRATION_FAILED',
+    fallbackErrorMessage: 'Registration failed',
+    fetchImpl: async () =>
+      new Response('<html>502 Bad Gateway</html>', {
+        status: 502,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+  });
+  assert.equal(htmlBadGateway.ok, false);
+  assert.equal(htmlBadGateway.status, 502);
+  assert.equal((htmlBadGateway.payload.error as Record<string, unknown>).code, 'REGISTRATION_FAILED');
+
+  const htmlUnexpected200 = await forwardPublicAuthPost(validReq(), {
+    upstreamPath: '/api/v1/auth/register',
+    fetchImpl: async () =>
+      new Response('<!doctype html><html></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+  });
+  assert.equal(htmlUnexpected200.ok, false);
+  assert.equal(htmlUnexpected200.status, 502);
+
+  // 5. Upstream 201 JSON registration success is forwarded with client headers
+  let capturedUrl = '';
+  let capturedHeaders: Record<string, string> = {};
+  const created = await forwardPublicAuthPost(validReq(), {
+    upstreamPath: '/api/v1/auth/register',
+    fetchImpl: async (input, init) => {
+      capturedUrl = String(input);
+      capturedHeaders = (init?.headers ?? {}) as Record<string, string>;
+      return jsonResponse(201, {
+        success: true,
+        data: { user: { id: 'u-new', email: 'new@erp.test' }, verificationRequired: true },
+      });
+    },
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.status, 201);
+  assert.match(capturedUrl, /\/api\/v1\/auth\/register$/);
+  assert.equal(capturedHeaders['x-forwarded-for'], '203.0.113.10');
+  assert.equal(capturedHeaders['user-agent'], 'SalesFlow-Test/1.0');
+
+  // 6. Upstream structured JSON error (e.g. 409 Conflict or 500 DB error) preserves status & payload
+  const conflict = await forwardPublicAuthPost(validReq(), {
+    upstreamPath: '/api/v1/auth/register',
+    fetchImpl: async () =>
+      jsonResponse(409, {
+        success: false,
+        error: {
+          code: 'CONFLICT',
+          message: 'An account with this email already exists',
+          statusCode: 409,
+        },
+      }),
+  });
+  assert.equal(conflict.ok, false);
+  assert.equal(conflict.status, 409);
+  assert.equal(
+    (conflict.payload.error as Record<string, unknown>).message,
+    'An account with this email already exists',
+  );
+});
+
+test('WebSessionManager and BFF coalesceRefreshRequest handle simultaneous refresh requests safely', async () => {
+  let refreshFetchCount = 0;
+  const mockFetch: typeof fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input.toString();
+    if (url === '/api/auth/refresh') {
+      refreshFetchCount += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      return jsonResponse(200, {
+        success: true,
+        csrfToken: 'csrf-sync',
+        data: {
+          user: {
+            id: 'u-sync',
+            email: 'sync@erp.test',
+            firstName: 'Sync',
+            lastName: 'User',
+            displayName: 'Sync User',
+            avatarUrl: null,
+            emailVerified: true,
+          },
+          sessionId: 'sess-sync',
+          accessToken: 'at-coalesced',
+          expiresInSeconds: 300,
+          refreshExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        },
+      });
+    }
+    return jsonResponse(404, { success: false });
+  };
+
+  const manager = new WebSessionManager({
+    fetchImpl: mockFetch,
+    readDocumentCookie: () => `${WEB_CSRF_COOKIE}=csrf-sync`,
+    scheduleTimer: () => 1 as unknown as ReturnType<typeof setTimeout>,
+    cancelTimer: () => {},
+  });
+
+  try {
+    const [t1, t2, t3] = await Promise.all([
+      manager.refreshAccessToken(),
+      manager.refreshAccessToken(),
+      manager.refreshAccessToken(),
+    ]);
+    assert.equal(t1, 'at-coalesced');
+    assert.equal(t2, 'at-coalesced');
+    assert.equal(t3, 'at-coalesced');
+    assert.equal(refreshFetchCount, 1);
+  } finally {
+    manager.dispose();
+  }
+
+  // Server-side BFF coalescing shares in-flight upstream refresh for identical token,
+  // then removes entry after completion so subsequent replay still reaches upstream.
+  let upstreamCalls = 0;
+  const runUpstream = () =>
+    coalesceRefreshRequest('rt-concurrent-token', async () => {
+      upstreamCalls += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      return {
+        ok: true,
+        status: 200,
+        clearCookies: false,
+        payload: { success: true, data: { accessToken: `at-${upstreamCalls}` } },
+        refreshToken: `rt-next-${upstreamCalls}`,
+        refreshExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      };
+    });
+
+  const [rA, rB] = await Promise.all([runUpstream(), runUpstream()]);
+  assert.equal(upstreamCalls, 1);
+  assert.equal(rA.refreshToken, 'rt-next-1');
+  assert.equal(rB.refreshToken, 'rt-next-1');
+
+  const rAfter = await runUpstream();
+  assert.equal(upstreamCalls, 2);
+  assert.equal(rAfter.refreshToken, 'rt-next-2');
+});
+
+test('auth feedback helpers resolve OAuth/session errors, sanitize redirects, and never swallow API errors', async () => {
+  assert.match(resolveAuthErrorMessage('google_cancelled') ?? '', /cancelled/i);
+  assert.match(resolveAuthErrorMessage('account_suspended') ?? '', /suspended/i);
+  assert.match(resolveAuthNoticeMessage('signed_out') ?? '', /signed out/i);
+
+  assert.equal(normalizeUserNextPath('/sales'), '/sales');
+  assert.equal(normalizeUserNextPath('/login'), '/');
+  assert.equal(normalizeUserNextPath('/admin/login'), '/');
+  assert.equal(normalizeUserNextPath('https://evil.example/steal'), '/');
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    jsonResponse(403, {
+      success: false,
+      error: { code: 'FORBIDDEN', message: 'Email address must be verified before logging in', statusCode: 403 },
+    })) as typeof fetch;
+
+  try {
+    const res = await postPublicAuthJson('/api/auth/login', { email: 'u@x.com' }, 'Sign in failed');
+    assert.equal(res.ok, false);
+    if (!res.ok) {
+      assert.match(res.message, /must be verified/i);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // Transient 503 during background refresh preserves in-memory session and records refresh error
+  let should503 = false;
+  const resilientMgr = new WebSessionManager({
+    fetchImpl: async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/auth/login') {
+        return jsonResponse(200, {
+          success: true,
+          csrfToken: 'csrf-resilient',
+          data: {
+            user: {
+              id: 'u-r',
+              email: 'r@erp.test',
+              firstName: 'R',
+              lastName: 'User',
+              displayName: 'R User',
+              avatarUrl: null,
+              emailVerified: true,
+            },
+            sessionId: 'sess-r',
+            accessToken: 'at-initial',
+            expiresInSeconds: 120,
+            refreshExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          },
+        });
+      }
+      if (url === '/api/auth/refresh' && should503) {
+        return jsonResponse(503, {
+          success: false,
+          error: { code: 'SERVICE_UNAVAILABLE', message: 'API temporarily unreachable', statusCode: 503 },
+        });
+      }
+      return jsonResponse(404, { success: false });
+    },
+    readDocumentCookie: () => `${WEB_CSRF_COOKIE}=csrf-resilient`,
+    scheduleTimer: () => 1 as unknown as ReturnType<typeof setTimeout>,
+    cancelTimer: () => {},
+  });
+
+  try {
+    const logged = await resilientMgr.login({ email: 'r@erp.test', password: 'StrongPassword#2026' });
+    assert.equal(logged.ok, true);
+    should503 = true;
+    const nextTok = await resilientMgr.refreshAccessToken();
+    assert.equal(nextTok, null);
+    assert.equal(resilientMgr.getAccessToken(), 'at-initial');
+    assert.match(resilientMgr.getLastRefreshError() ?? '', /temporarily unreachable/i);
+  } finally {
+    resilientMgr.dispose();
   }
 });

@@ -8,6 +8,58 @@ SalesFlow ERP supports three explicit runtime profiles driven by `NODE_ENV`:
 
 ---
 
+## Google Cloud OAuth 2.0 Setup Guide
+
+Google Sign-In is optional until credentials are configured. The NestJS API enforces that `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, and `GOOGLE_OAUTH_REDIRECT_URI` are either all empty or all configured together (with `https://` required in production).
+
+### 1. Create OAuth Credentials in Google Cloud Console
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/) and select or create your project.
+2. Navigate to **Google Auth platform** → **Overview / Branding / Audience** (or **APIs & Services → OAuth consent screen**):
+   - Choose **Internal** (Google Workspace org-only) or **External**.
+   - Fill in app name (`SalesFlow ERP`), support email, and developer contact email.
+   - Under **Scopes / Data Access**, include `openid`, `email`, and `profile`.
+   - If the app publishing status is **Testing**, add test Google accounts under **Test users**.
+3. Navigate to **Google Auth platform → Clients** (or **APIs & Services → Credentials → Create Credentials → OAuth client ID**):
+   - Application type: **Web application**
+   - Name: e.g., `SalesFlow ERP Web`
+   - **Authorized JavaScript origins**:
+     - Local development: `http://localhost:3000`
+     - Production: `https://YOUR_DOMAIN`
+   - **Authorized redirect URIs** (must match `GOOGLE_OAUTH_REDIRECT_URI` character-for-character):
+     - Local development: `http://localhost:3000/api/auth/google/callback`
+     - Production: `https://YOUR_DOMAIN/api/auth/google/callback`
+4. Copy the **Client ID** and **Client secret** into your server-side API environment file (`.env` locally, `.env.production` or secrets manager in production):
+   ```dotenv
+   GOOGLE_OAUTH_CLIENT_ID=<your-web-client-id>.apps.googleusercontent.com
+   GOOGLE_OAUTH_CLIENT_SECRET=<your-web-client-secret>
+   GOOGLE_OAUTH_REDIRECT_URI=http://localhost:3000/api/auth/google/callback
+   ```
+   - Never expose `GOOGLE_OAUTH_CLIENT_SECRET` via `NEXT_PUBLIC_*` or browser code.
+   - Never commit `.env`, `.env.development`, `.env.test`, or `.env.production` to Git.
+   - Production Google OAuth requires a healthy Redis instance for one-time PKCE/nonce state (`oauth:google:state:*`) and fails closed if Redis is unavailable.
+
+### 2. Android Compatibility
+
+- Native Android continues to authenticate via `POST /api/v1/auth/oauth/google/id-token` (or email/password `POST /api/v1/auth/login`).
+- When requesting Google ID tokens via Credential Manager / Google Sign-In on Android, pass the **Web application** `GOOGLE_OAUTH_CLIENT_ID` as `serverClientId` so the ID token `aud` claim validates cleanly against the API, and register an Android OAuth client in Google Cloud Console for package `com.salesflow.erp` with your keystore SHA-1 fingerprint.
+
+---
+
+## Exposed Secret Handling & Mandatory Rotation Procedure
+
+> [!WARNING]
+> Earlier commits in repository history (`.env.development`, `.env.test`, `.github/workflows/ci-cd.yml`, `infra/docker/docker-compose.dev.yml`) contained development/test/CI JWT signing secrets and local PostgreSQL/Redis passwords (`local-development-access-token-key-*`, `automated-test-suite-*`, `ci-access-secret-*`, `salesflow_dev`, `salesflow_ci_*`). Removing real `.env.*` files from the latest commit stops future tracking, **but does NOT erase previously committed values from Git history**.
+
+If any real environment, staging, or production system ever used those secrets or committed any secret to Git:
+
+1. **Rotate all JWT signing keys immediately**: generate distinct >= 64-character random secrets (`openssl rand -hex 32`) for `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` in every environment. Rotating `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` immediately invalidates all previously issued tokens.
+2. **Rotate database & cache credentials**: change PostgreSQL (`POSTGRES_PASSWORD` / `DATABASE_URL`) and Redis (`REDIS_PASSWORD`) passwords on all shared, staging, and production instances.
+3. **Rotate OAuth credentials**: if a real `GOOGLE_OAUTH_CLIENT_SECRET` was ever committed, reset or create a new client secret in Google Cloud Console and revoke the old one.
+4. **Purge Git history if ever exposed externally**: rewrite repository history using `git filter-repo` (or BFG Repo-Cleaner), force-push all branches/tags, and require fresh clones from all developers.
+
+---
+
 ## Configuration Precedence & Docker Compose Separation
 
 1. Process environment variables (CI/CD secrets manager, host environment)
@@ -17,7 +69,7 @@ SalesFlow ERP supports three explicit runtime profiles driven by `NODE_ENV`:
 
 In Docker Compose:
 - [`infra/docker/docker-compose.yml`](../infra/docker/docker-compose.yml) defines shared services without development credentials or secret fallbacks.
-- [`infra/docker/docker-compose.dev.yml`](../infra/docker/docker-compose.dev.yml) supplies local development defaults (`salesflow_dev` DB, local dev JWT keys, host-exposed DB/Redis ports, `SWAGGER_ENABLED=true`).
+- [`infra/docker/docker-compose.dev.yml`](../infra/docker/docker-compose.dev.yml) requires local `.env` secrets generated via `npm run env:init` (from `.env.development.example`) and configures local DB/Redis ports plus `SWAGGER_ENABLED=true`. Real `.env`, `.env.development`, and `.env.test` files are gitignored and never tracked in version control.
 - [`infra/docker/docker-compose.prod.yml`](../infra/docker/docker-compose.prod.yml) requires `.env.production`, passes variables from `.env.production` cleanly without base `environment:` overrides, fails closed (`${VAR:?...}`) on missing required settings, binds API/Web ports to `127.0.0.1` behind a reverse proxy, and keeps Postgres/Redis unexposed to external networks.
 
 All API variables are validated at startup via [`apps/api/src/config/env.schema.ts`](../apps/api/src/config/env.schema.ts).

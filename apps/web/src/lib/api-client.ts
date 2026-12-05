@@ -32,6 +32,7 @@ export interface AuthSessionResponse {
     displayName: string;
     avatarUrl: string | null;
     emailVerified: boolean;
+    isPlatformOperator?: boolean;
   };
   sessionId: string;
   accessToken: string;

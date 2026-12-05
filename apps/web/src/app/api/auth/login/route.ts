@@ -1,61 +1,43 @@
 import { NextResponse } from 'next/server';
-import { buildServerApiUrl } from '@/lib/api-client';
 import {
-  assertSameOriginRequest,
   buildAuthSessionCookies,
+  forwardPublicAuthPost,
   generateCsrfToken,
   sanitizeAuthPayloadForBrowser,
 } from '@/lib/bff-auth';
 
 export async function POST(req: Request) {
-  const originCheck = assertSameOriginRequest(req);
-  if (!originCheck.ok) {
-    return NextResponse.json(
-      { success: false, error: { code: 'FORBIDDEN', message: originCheck.message, statusCode: 403 } },
-      { status: 403 },
-    );
-  }
-
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json(
-      { success: false, error: { code: 'BAD_REQUEST', message: 'Invalid JSON payload', statusCode: 400 } },
-      { status: 400 },
-    );
-  }
-
-  const upstream = await fetch(buildServerApiUrl('/api/v1/auth/login'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-    cache: 'no-store',
+  const result = await forwardPublicAuthPost(req, {
+    upstreamPath: '/api/v1/auth/login',
+    unreachableMessage: 'Authentication service is temporarily unreachable',
+    fallbackErrorCode: 'UNAUTHORIZED',
+    fallbackErrorMessage: 'Authentication failed',
   });
 
-  const payload = (await upstream.json().catch(() => null)) as {
-    success?: boolean;
-    data?: Record<string, unknown>;
-    error?: unknown;
-    meta?: unknown;
-  } | null;
-
-  if (!upstream.ok || !payload?.success || !payload.data) {
-    return NextResponse.json(
-      payload ?? { success: false, error: { code: 'UNAUTHORIZED', message: 'Authentication failed', statusCode: upstream.status } },
-      { status: upstream.status || 401 },
-    );
+  if (!result.ok) {
+    return NextResponse.json(result.payload, { status: result.status });
   }
 
-  const refreshToken = String(payload.data.refreshToken ?? '');
-  const refreshExpiresAt = String(payload.data.refreshExpiresAt ?? new Date(Date.now() + 604800_000).toISOString());
+  const rawData = result.payload.data;
+  if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) {
+    return NextResponse.json(
+      { success: false, error: { code: 'UNAUTHORIZED', message: 'Authentication failed', statusCode: 401 } },
+      { status: 401 },
+    );
+  }
+  const authData = rawData as Record<string, unknown>;
+
+  const refreshToken = String(authData.refreshToken ?? '');
+  const refreshExpiresAt = String(
+    authData.refreshExpiresAt ?? new Date(Date.now() + 604800_000).toISOString(),
+  );
   const csrfToken = generateCsrfToken();
 
   const res = NextResponse.json(
     {
-      ...payload,
+      ...result.payload,
       csrfToken,
-      data: sanitizeAuthPayloadForBrowser(payload.data),
+      data: sanitizeAuthPayloadForBrowser(authData),
     },
     { status: 200 },
   );

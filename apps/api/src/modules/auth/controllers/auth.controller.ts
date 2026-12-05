@@ -101,6 +101,7 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle({ default: { limit: authLimit, ttl: authTtl } })
   @Get('oauth/google')
   @ApiOperation({ summary: 'Generate Google OAuth PKCE authorization URL' })
   beginGoogleOAuth() {
@@ -108,6 +109,7 @@ export class AuthController {
   }
 
   @Public()
+  @Throttle({ default: { limit: authLimit, ttl: authTtl } })
   @Get('oauth/google/callback')
   @ApiOperation({ summary: 'Handle Google OAuth authorization code callback' })
   async googleOAuthCallback(
@@ -116,8 +118,8 @@ export class AuthController {
     @Req() req: RequestWithContext,
     @Res({ passthrough: true }) res: Response,
   ) {
-    if (!code || !state) {
-      throw new BadRequestException('Missing code or state parameter');
+    if (!code || !state || code.length > 4096 || state.length > 256) {
+      throw new BadRequestException('Missing or invalid OAuth code/state parameter');
     }
     const authResult = await this.authService.completeGoogleOAuthCallback(
       code,
@@ -190,13 +192,31 @@ export class AuthController {
   }
 
   private assertAllowedBrowserOrigin(req: RequestWithContext): void {
+    const fetchSite = req.headers['sec-fetch-site'];
+    if (fetchSite === 'cross-site') {
+      throw new ForbiddenException('Cross-site cookie authentication request rejected');
+    }
+
+    const allowedOrigins = this.appConfig.corsOrigins;
     const originHeader = req.headers.origin;
-    if (!originHeader || typeof originHeader !== 'string') {
+    if (originHeader && typeof originHeader === 'string') {
+      if (allowedOrigins.length === 0 || !allowedOrigins.includes(originHeader)) {
+        throw new ForbiddenException('Cross-origin cookie authentication request rejected');
+      }
       return;
     }
-    const allowedOrigins = this.appConfig.corsOrigins;
-    if (allowedOrigins.length > 0 && !allowedOrigins.includes(originHeader)) {
-      throw new ForbiddenException('Cross-origin cookie authentication request rejected');
+
+    const refererHeader = req.headers.referer;
+    if (refererHeader && typeof refererHeader === 'string') {
+      let refererOrigin: string;
+      try {
+        refererOrigin = new URL(refererHeader).origin;
+      } catch {
+        throw new ForbiddenException('Invalid referer on cookie authentication request');
+      }
+      if (allowedOrigins.length === 0 || !allowedOrigins.includes(refererOrigin)) {
+        throw new ForbiddenException('Cross-origin referer authentication request rejected');
+      }
     }
   }
 

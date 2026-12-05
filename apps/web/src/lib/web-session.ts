@@ -17,6 +17,7 @@ export interface SessionBridge {
 }
 
 let activeBridge: SessionBridge | null = null;
+let sharedBrowserRefresh: Promise<ActiveWebSession | null> | null = null;
 
 export function configureSessionBridge(bridge: SessionBridge | null): void {
   activeBridge = bridge;
@@ -38,6 +39,7 @@ export interface WebSessionManagerOptions {
 
 export class WebSessionManager implements SessionBridge {
   private readonly fetchImpl: typeof fetch;
+  private readonly usesDefaultFetch: boolean;
   private readonly readDocumentCookie: () => string;
   private readonly now: () => number;
   private readonly scheduleTimer: (fn: () => void, delayMs: number) => ReturnType<typeof setTimeout>;
@@ -49,8 +51,11 @@ export class WebSessionManager implements SessionBridge {
   private csrfToken: string | null = null;
   private inflightRefresh: Promise<ActiveWebSession | null> | null = null;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastRefreshError: string | null = null;
+  private authChannel: BroadcastChannel | null = null;
 
   constructor(options: WebSessionManagerOptions = {}) {
+    this.usesDefaultFetch = !options.fetchImpl;
     this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
     this.readDocumentCookie =
       options.readDocumentCookie ?? (() => (typeof document !== 'undefined' ? document.cookie : ''));
@@ -59,6 +64,23 @@ export class WebSessionManager implements SessionBridge {
     this.cancelTimer = options.cancelTimer ?? ((handle) => clearTimeout(handle));
     this.onSessionChanged = options.onSessionChanged;
     this.refreshLeadTimeMs = options.refreshLeadTimeMs ?? 30_000;
+
+    if (this.usesDefaultFetch && typeof BroadcastChannel !== 'undefined') {
+      try {
+        this.authChannel = new BroadcastChannel('salesflow_auth_sync');
+        this.authChannel.onmessage = (event) => {
+          if (event?.data && typeof event.data === 'object' && event.data.type === 'logout') {
+            this.clearLocalSession('Signed out in another browser tab.');
+          }
+        };
+      } catch {
+        this.authChannel = null;
+      }
+    }
+  }
+
+  getLastRefreshError(): string | null {
+    return this.lastRefreshError;
   }
 
   getCurrentSession(): ActiveWebSession | null {
@@ -119,13 +141,17 @@ export class WebSessionManager implements SessionBridge {
     } | null;
 
     if (!res.ok || !json?.success || !json.data) {
-      return { ok: false, message: json?.error?.message || 'Authentication failed' };
+      return {
+        ok: false,
+        message: json?.error?.message || `Authentication failed (HTTP ${res.status})`,
+      };
     }
 
     if (json.csrfToken) {
       this.csrfToken = json.csrfToken;
     }
 
+    this.lastRefreshError = null;
     const active = this.commitSession(json.data);
     return { ok: true, session: active };
   }
@@ -144,8 +170,18 @@ export class WebSessionManager implements SessionBridge {
       return this.inflightRefresh;
     }
 
-    this.inflightRefresh = (async () => {
+    if (this.usesDefaultFetch && sharedBrowserRefresh) {
+      const joined = await sharedBrowserRefresh;
+      if (joined) {
+        this.lastRefreshError = null;
+        return this.commitSession(joined);
+      }
+      return null;
+    }
+
+    const runRefresh = (async () => {
       try {
+        this.lastRefreshError = null;
         const csrf = await this.ensureCsrfToken();
         const res = await this.fetchImpl('/api/auth/refresh', {
           method: 'POST',
@@ -161,9 +197,21 @@ export class WebSessionManager implements SessionBridge {
           success?: boolean;
           csrfToken?: string;
           data?: AuthSessionResponse;
+          error?: { message?: string };
         } | null;
 
         if (!res.ok || !json?.success || !json.data) {
+          const isAuthRejection = res.status === 401 || res.status === 403 || res.status === 400;
+          if (!isAuthRejection) {
+            this.lastRefreshError =
+              json?.error?.message || `Authentication service unavailable (HTTP ${res.status})`;
+            if (this.session) {
+              // Preserve current in-memory session on transient 5xx and retry sooner.
+              this.scheduleNextRefresh(30_000);
+            }
+            return null;
+          }
+
           const hadSession = this.session !== null;
           this.clearLocalSession(
             hadSession ? 'Session expired or revoked. Please sign in again.' : undefined,
@@ -176,19 +224,35 @@ export class WebSessionManager implements SessionBridge {
         }
 
         return this.commitSession(json.data);
-      } catch {
+      } catch (err) {
+        this.lastRefreshError =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to reach authentication service';
         return null;
       } finally {
         this.inflightRefresh = null;
+        if (this.usesDefaultFetch) {
+          sharedBrowserRefresh = null;
+        }
       }
     })();
 
-    return this.inflightRefresh;
+    this.inflightRefresh = runRefresh;
+    if (this.usesDefaultFetch) {
+      sharedBrowserRefresh = runRefresh;
+    }
+    return runRefresh;
   }
 
   async logout(): Promise<void> {
     const currentAccess = this.session?.accessToken;
     this.clearLocalSession();
+    try {
+      this.authChannel?.postMessage({ type: 'logout' });
+    } catch {
+      // Ignore broadcast channel errors
+    }
     try {
       const csrf = await this.ensureCsrfToken();
       await this.fetchImpl('/api/auth/logout', {
@@ -214,6 +278,14 @@ export class WebSessionManager implements SessionBridge {
       this.cancelTimer(this.refreshTimer);
       this.refreshTimer = null;
     }
+    if (this.authChannel) {
+      try {
+        this.authChannel.close();
+      } catch {
+        // Ignore close errors
+      }
+      this.authChannel = null;
+    }
   }
 
   private commitSession(data: AuthSessionResponse): ActiveWebSession {
@@ -233,13 +305,19 @@ export class WebSessionManager implements SessionBridge {
   }
 
   private clearLocalSession(notice?: string): void {
-    this.dispose();
+    if (this.refreshTimer) {
+      this.cancelTimer(this.refreshTimer);
+      this.refreshTimer = null;
+    }
     this.session = null;
     this.onSessionChanged?.(null, notice);
   }
 
   private scheduleNextRefresh(ttlMs: number): void {
-    this.dispose();
+    if (this.refreshTimer) {
+      this.cancelTimer(this.refreshTimer);
+      this.refreshTimer = null;
+    }
     const delayMs = Math.max(5_000, ttlMs - this.refreshLeadTimeMs);
     this.refreshTimer = this.scheduleTimer(() => {
       void this.refreshSession();

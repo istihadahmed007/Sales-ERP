@@ -41,6 +41,7 @@ export interface AuthTokenPairResponse {
     displayName: string;
     avatarUrl: string | null;
     emailVerified: boolean;
+    isPlatformOperator: boolean;
   };
   sessionId: string;
   accessToken: string;
@@ -368,7 +369,7 @@ export class AuthService {
         where: { email, deletedAt: null },
       });
 
-      if (!user || user.status === UserStatus.SUSPENDED) {
+      if (!user || user.status === UserStatus.SUSPENDED || user.status === UserStatus.LOCKED) {
         return null;
       }
 
@@ -443,6 +444,19 @@ export class AuthService {
         throw new BadRequestException('Password reset token is invalid or has expired');
       }
 
+      const targetUser = await tx.user.findUnique({
+        where: { id: tokenRecord.userId },
+      });
+
+      if (
+        !targetUser ||
+        targetUser.deletedAt !== null ||
+        targetUser.status === UserStatus.SUSPENDED ||
+        targetUser.status === UserStatus.LOCKED
+      ) {
+        throw new ForbiddenException('Account access is suspended');
+      }
+
       const consumed = await tx.authToken.updateMany({
         where: { id: tokenRecord.id, consumedAt: null },
         data: { consumedAt: now },
@@ -460,8 +474,11 @@ export class AuthService {
           tokenVersion: { increment: 1 },
           failedLoginCount: 0,
           lockedUntil: null,
-          emailVerifiedAt: now,
-          status: UserStatus.ACTIVE,
+          emailVerifiedAt: targetUser.emailVerifiedAt ?? now,
+          status:
+            targetUser.status === UserStatus.PENDING_VERIFICATION
+              ? UserStatus.ACTIVE
+              : targetUser.status,
         },
       });
 
@@ -712,6 +729,7 @@ export class AuthService {
     meta: RequestClientMeta,
   ): Promise<AuthTokenPairResponse> {
     const now = new Date();
+    const pictureUrl = profile.picture?.trim().slice(0, 512) || undefined;
     const user = await this.prisma.withSystemContext(async (tx) => {
       const existingIdentity = await tx.userOAuthIdentity.findUnique({
         where: {
@@ -732,6 +750,19 @@ export class AuthService {
           throw new ForbiddenException('Account access is suspended');
         }
 
+        const priorGooglePicture =
+          existingIdentity.profile &&
+          typeof existingIdentity.profile === 'object' &&
+          'picture' in existingIdentity.profile &&
+          typeof (existingIdentity.profile as { picture?: unknown }).picture === 'string'
+            ? (existingIdentity.profile as { picture: string }).picture.trim().slice(0, 512)
+            : null;
+        const nextAvatarUrl =
+          !existingIdentity.user.avatarUrl ||
+          (priorGooglePicture && existingIdentity.user.avatarUrl === priorGooglePicture)
+            ? (pictureUrl ?? existingIdentity.user.avatarUrl)
+            : existingIdentity.user.avatarUrl;
+
         await tx.userOAuthIdentity.update({
           where: { id: existingIdentity.id },
           data: {
@@ -746,22 +777,55 @@ export class AuthService {
           where: { id: existingIdentity.userId },
           data: {
             emailVerifiedAt: existingIdentity.user.emailVerifiedAt ?? now,
-            status: UserStatus.ACTIVE,
-            avatarUrl: existingIdentity.user.avatarUrl ?? profile.picture,
+            status:
+              existingIdentity.user.status === UserStatus.PENDING_VERIFICATION
+                ? UserStatus.ACTIVE
+                : existingIdentity.user.status,
+            avatarUrl: nextAvatarUrl,
           },
         });
       }
 
-      const existingUserByEmail = await tx.user.findFirst({
-        where: { email: profile.email, deletedAt: null },
+      const existingUserByEmail = await tx.user.findUnique({
+        where: { email: profile.email },
       });
 
       if (existingUserByEmail) {
         if (
+          existingUserByEmail.deletedAt !== null ||
           existingUserByEmail.status === UserStatus.SUSPENDED ||
           existingUserByEmail.status === UserStatus.LOCKED
         ) {
           throw new ForbiddenException('Account access is suspended');
+        }
+
+        const existingGoogleLink = await tx.userOAuthIdentity.findFirst({
+          where: {
+            userId: existingUserByEmail.id,
+            provider: OAuthProvider.GOOGLE,
+          },
+          select: { id: true, providerAccountId: true },
+        });
+        if (existingGoogleLink && existingGoogleLink.providerAccountId !== profile.sub) {
+          throw new ConflictException({
+            code: ApiErrorCode.CONFLICT,
+            message: 'A different Google identity is already linked to this account',
+          });
+        }
+
+        const wasUnverifiedWithPassword =
+          existingUserByEmail.status === UserStatus.PENDING_VERIFICATION &&
+          !existingUserByEmail.emailVerifiedAt &&
+          Boolean(existingUserByEmail.passwordHash);
+
+        if (wasUnverifiedWithPassword) {
+          await tx.authToken.updateMany({
+            where: {
+              userId: existingUserByEmail.id,
+              consumedAt: null,
+            },
+            data: { consumedAt: now },
+          });
         }
 
         await tx.userOAuthIdentity.create({
@@ -781,17 +845,19 @@ export class AuthService {
           data: {
             emailVerifiedAt: existingUserByEmail.emailVerifiedAt ?? now,
             status: UserStatus.ACTIVE,
-            avatarUrl: existingUserByEmail.avatarUrl ?? profile.picture,
+            avatarUrl: existingUserByEmail.avatarUrl ?? pictureUrl,
+            ...(wasUnverifiedWithPassword ? { passwordHash: null } : {}),
           },
         });
       }
 
-      const firstName = profile.givenName?.trim() || profile.name?.split(' ')[0] || 'User';
-      const lastName =
+      const firstName = (profile.givenName?.trim() || profile.name?.split(' ')[0] || 'User').slice(0, 80);
+      const lastName = (
         profile.familyName?.trim() ||
         profile.name?.split(' ').slice(1).join(' ') ||
-        'Account';
-      const displayName = profile.name?.trim() || `${firstName} ${lastName}`.trim();
+        'Account'
+      ).slice(0, 80);
+      const displayName = (profile.name?.trim() || `${firstName} ${lastName}`.trim()).slice(0, 120);
 
       return tx.user.create({
         data: {
@@ -799,9 +865,10 @@ export class AuthService {
           firstName,
           lastName,
           displayName,
-          avatarUrl: profile.picture,
+          avatarUrl: pictureUrl,
           emailVerifiedAt: now,
           status: UserStatus.ACTIVE,
+          isPlatformOperator: false,
           oauthIdentities: {
             create: {
               provider: OAuthProvider.GOOGLE,
@@ -911,6 +978,7 @@ export class AuthService {
       displayName: user.displayName,
       avatarUrl: user.avatarUrl,
       emailVerified: Boolean(user.emailVerifiedAt),
+      isPlatformOperator: Boolean(user.isPlatformOperator),
     };
   }
 }

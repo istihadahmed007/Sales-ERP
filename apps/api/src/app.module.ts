@@ -36,6 +36,7 @@ import { RbacModule } from './modules/rbac/rbac.module';
 import { RetailModule } from './modules/retail/retail.module';
 import { SalesModule } from './modules/sales/sales.module';
 import { SystemModule } from './modules/system/system.module';
+import { PlatformAdminModule } from './modules/platform-admin/platform-admin.module';
 import { TenancyModule } from './modules/tenancy/tenancy.module';
 import { TravelModule } from './modules/travel/travel.module';
 import { WorkflowsModule } from './modules/workflows/workflows.module';
@@ -108,6 +109,7 @@ import { WorkflowsModule } from './modules/workflows/workflows.module';
     RbacModule,
     HealthModule,
     SystemModule,
+    PlatformAdminModule,
     TenancyModule,
     BusinessModulesModule,
     DomainEventsModule,

@@ -2,6 +2,7 @@ import { getQueueToken } from '@nestjs/bullmq';
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { QUEUE_NAMES } from '@salesflow/shared';
+import crypto from 'node:crypto';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
@@ -28,6 +29,9 @@ describe('Complete Sales Management & Cross-Module Integrations (e2e)', () => {
     process.env.SWAGGER_ENABLED = 'false';
     process.env.RLS_ENABLED = 'true';
     process.env.AUTH_RATE_LIMIT_MAX = '1000';
+    process.env.DATABASE_URL ||= 'postgresql://127.0.0.1:5432/salesflow_e2e_mock?schema=public';
+    process.env.JWT_ACCESS_SECRET ||= crypto.randomBytes(32).toString('hex');
+    process.env.JWT_REFRESH_SECRET ||= crypto.randomBytes(32).toString('hex');
 
     prisma = new InMemoryPrismaService();
     const noopQueue = {

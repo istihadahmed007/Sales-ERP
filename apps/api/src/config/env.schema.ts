@@ -18,10 +18,18 @@ function hasPlaceholderSecret(value: string): boolean {
     lower.includes('change-me') ||
     lower.includes('changeme') ||
     lower.includes('local-development') ||
+    lower.includes('automated-test-suite') ||
+    lower.includes('ci-access-secret') ||
+    lower.includes('ci-refresh-secret') ||
     lower.includes('salesflow_dev') ||
+    lower.includes('salesflow_ci_') ||
     lower.includes('dev-jwt-secret') ||
     lower.includes('dev-secret') ||
     lower.includes('test-secret') ||
+    lower.includes('9e4a1b8c7d6f5023') ||
+    lower.includes('3b7c2f8a1e9d4065') ||
+    lower.includes('9a7c4e1b8f2d6a03') ||
+    lower.includes('4f2b8d6e0a1c9e3b') ||
     lower.includes('example')
   );
 }
@@ -111,6 +119,62 @@ export const EnvSchema = z
       });
     }
 
+    const googleOAuthValues = [
+      env.GOOGLE_OAUTH_CLIENT_ID,
+      env.GOOGLE_OAUTH_CLIENT_SECRET,
+      env.GOOGLE_OAUTH_REDIRECT_URI,
+    ];
+    const configuredGoogleValues = googleOAuthValues.filter((value) => value.length > 0).length;
+    if (configuredGoogleValues !== 0 && configuredGoogleValues !== googleOAuthValues.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['GOOGLE_OAUTH_CLIENT_ID'],
+        message:
+          'Google OAuth requires GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI together',
+      });
+    }
+
+    if (configuredGoogleValues === googleOAuthValues.length) {
+      let validRedirectUrl = false;
+      try {
+        const parsed = new URL(env.GOOGLE_OAUTH_REDIRECT_URI);
+        validRedirectUrl = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+      } catch {
+        validRedirectUrl = false;
+      }
+      if (!validRedirectUrl) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['GOOGLE_OAUTH_REDIRECT_URI'],
+          message: 'GOOGLE_OAUTH_REDIRECT_URI must be a valid HTTP(S) URL',
+        });
+      }
+
+      if (env.NODE_ENV === 'production') {
+        if (!env.GOOGLE_OAUTH_REDIRECT_URI.startsWith('https://')) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['GOOGLE_OAUTH_REDIRECT_URI'],
+            message: 'Production Google OAuth redirect URI must use HTTPS',
+          });
+        }
+        if (hasPlaceholderSecret(env.GOOGLE_OAUTH_CLIENT_ID)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['GOOGLE_OAUTH_CLIENT_ID'],
+            message: 'Production GOOGLE_OAUTH_CLIENT_ID cannot use a placeholder value',
+          });
+        }
+        if (hasPlaceholderSecret(env.GOOGLE_OAUTH_CLIENT_SECRET)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['GOOGLE_OAUTH_CLIENT_SECRET'],
+            message: 'Production GOOGLE_OAUTH_CLIENT_SECRET cannot use a placeholder value',
+          });
+        }
+      }
+    }
+
     if (env.NODE_ENV === 'production') {
       if (hasPlaceholderSecret(env.DATABASE_URL)) {
         ctx.addIssue({
@@ -165,11 +229,11 @@ export const EnvSchema = z
         });
       }
 
-      if (env.CORS_ORIGINS === '*') {
+      if (!env.CORS_ORIGINS.trim() || env.CORS_ORIGINS === '*') {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['CORS_ORIGINS'],
-          message: 'Production does not allow wildcard CORS_ORIGINS (*)',
+          message: 'Production requires explicit non-wildcard CORS_ORIGINS (cannot be empty or *)',
         });
       }
 

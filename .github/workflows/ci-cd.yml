@@ -59,8 +59,6 @@ jobs:
       REDIS_HOST: localhost
       REDIS_PORT: 6379
       REDIS_PASSWORD: salesflow_ci_redis_secret_987
-      JWT_ACCESS_SECRET: ci-access-secret-key-9e4a1b8c7d6f5023a1
-      JWT_REFRESH_SECRET: ci-refresh-secret-key-3b7c2f8a1e9d4065b2
       RLS_ENABLED: "true"
       RUN_PG_RLS_TESTS: "true"
       RUN_REDIS_INTEGRATION_TESTS: "true"
@@ -71,6 +69,11 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Generate ephemeral CI test signing secrets
+        run: |
+          echo "JWT_ACCESS_SECRET=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+          echo "JWT_REFRESH_SECRET=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -115,8 +118,8 @@ jobs:
           LOG_PRETTY=false \
           LOG_LEVEL=warn \
           CORS_ORIGINS=https://erp.salesflow-staging.internal \
-          JWT_ACCESS_SECRET=9a7c4e1b8f2d6a035c9e1b7d4a2f8e60c3b5a7d9e1f20486 \
-          JWT_REFRESH_SECRET=4f2b8d6e0a1c9e3b7d5f1a2c8e4b6d09f3a7c5e1b9d20468 \
+          JWT_ACCESS_SECRET="$(openssl rand -hex 32)" \
+          JWT_REFRESH_SECRET="$(openssl rand -hex 32)" \
           node apps/api/dist/main.js &
           API_PID=$!
           trap "kill $API_PID || true" EXIT
@@ -139,7 +142,7 @@ jobs:
           cache: gradle
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
       - name: Grant execute permissions on Gradle wrapper
         working-directory: apps/android

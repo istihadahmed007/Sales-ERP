@@ -167,4 +167,30 @@ export class AppConfigService {
   get slowRequestThresholdMs(): number {
     return this.configService.get('SLOW_REQUEST_THRESHOLD_MS', { infer: true });
   }
+
+  get otelEnabled(): boolean {
+    return this.configService.get('OTEL_ENABLED', { infer: true });
+  }
+
+  get aiDefaultProvider(): ValidatedEnv['AI_DEFAULT_PROVIDER'] {
+    return this.configService.get('AI_DEFAULT_PROVIDER', { infer: true });
+  }
+
+  get aiDefaultModel(): string {
+    return this.configService.get('AI_DEFAULT_MODEL', { infer: true });
+  }
+
+  get aiRequestTimeoutMs(): number {
+    return this.configService.get('AI_REQUEST_TIMEOUT_MS', { infer: true });
+  }
+
+  get aiGatewayUrl(): string | undefined {
+    const value = this.configService.get('AI_GATEWAY_URL', { infer: true });
+    return value && value.length > 0 ? value : undefined;
+  }
+
+  get aiGatewayApiKey(): string | undefined {
+    const value = this.configService.get('AI_GATEWAY_API_KEY', { infer: true });
+    return value && value.length > 0 ? value : undefined;
+  }
 }

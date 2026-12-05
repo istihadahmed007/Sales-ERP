@@ -3,7 +3,7 @@ services:
   postgres:
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-salesflow}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-salesflow_dev}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run npm run env:init to generate local POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-salesflow_dev}
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
@@ -17,7 +17,7 @@ services:
   api:
     environment:
       NODE_ENV: development
-      DATABASE_URL: postgresql://${POSTGRES_USER:-salesflow}:${POSTGRES_PASSWORD:-salesflow_dev}@postgres:5432/${POSTGRES_DB:-salesflow_dev}?schema=public
+      DATABASE_URL: postgresql://${POSTGRES_USER:-salesflow}:${POSTGRES_PASSWORD:?Run npm run env:init to generate local POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-salesflow_dev}?schema=public
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       REDIS_DB: ${REDIS_DB:-0}
       BULLMQ_PREFIX: ${BULLMQ_PREFIX:-salesflow}
@@ -28,8 +28,8 @@ services:
       RLS_ENABLED: ${RLS_ENABLED:-true}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
       COOKIE_SECURE: "false"
-      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-local-development-access-token-key-9e4a1b8c7d6f5023}
-      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-local-development-refresh-token-key-3b7c2f8a1e9d4065}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?Run npm run env:init to generate local JWT_ACCESS_SECRET}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Run npm run env:init to generate local JWT_REFRESH_SECRET}
     ports:
       - "${API_PORT:-4000}:4000"
 

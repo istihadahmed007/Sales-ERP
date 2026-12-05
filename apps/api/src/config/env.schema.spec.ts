@@ -1,13 +1,19 @@
+import crypto from 'node:crypto';
 import { validateEnv } from './env.schema';
 
 describe('validateEnv', () => {
+  const devAccess = crypto.randomBytes(32).toString('hex');
+  const devRefresh = crypto.randomBytes(32).toString('hex');
+  const prodAccess = crypto.randomBytes(32).toString('hex');
+  const prodRefresh = crypto.randomBytes(32).toString('hex');
+
   const baseEnv = {
     NODE_ENV: 'development',
-    DATABASE_URL: 'postgresql://salesflow:salesflow_dev@localhost:5432/salesflow_dev',
+    DATABASE_URL: 'postgresql://salesflow:local_test_pg@localhost:5432/salesflow_dev',
     REDIS_HOST: 'localhost',
     REDIS_PORT: '6379',
-    JWT_ACCESS_SECRET: 'local-development-access-token-key-9e4a1b8c7d6f5023',
-    JWT_REFRESH_SECRET: 'local-development-refresh-token-key-3b7c2f8a1e9d4065',
+    JWT_ACCESS_SECRET: devAccess,
+    JWT_REFRESH_SECRET: devRefresh,
   };
 
   it('parses valid development configuration with sensible defaults', () => {
@@ -37,6 +43,68 @@ describe('validateEnv', () => {
     ).toThrow(/JWT_REFRESH_SECRET/);
   });
 
+  it('requires all Google OAuth settings together', () => {
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        GOOGLE_OAUTH_CLIENT_ID: 'client-id.apps.googleusercontent.com',
+      }),
+    ).toThrow(/GOOGLE_OAUTH_CLIENT_ID/);
+
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        GOOGLE_OAUTH_CLIENT_ID: 'client-id.apps.googleusercontent.com',
+        GOOGLE_OAUTH_CLIENT_SECRET: 'client-secret',
+        GOOGLE_OAUTH_REDIRECT_URI: 'not-a-valid-url',
+      }),
+    ).toThrow(/GOOGLE_OAUTH_REDIRECT_URI/);
+
+    const configured = validateEnv({
+      ...baseEnv,
+      GOOGLE_OAUTH_CLIENT_ID: 'client-id.apps.googleusercontent.com',
+      GOOGLE_OAUTH_CLIENT_SECRET: 'client-secret',
+      GOOGLE_OAUTH_REDIRECT_URI: 'http://localhost:3000/api/auth/google/callback',
+    });
+    expect(configured.GOOGLE_OAUTH_CLIENT_ID).toBe('client-id.apps.googleusercontent.com');
+  });
+
+  it('requires HTTPS and non-placeholder credentials for Google OAuth in production', () => {
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://sf_prod_user:Str0ngProdDbPass!2026@db.internal:5432/salesflow_prod',
+        REDIS_PASSWORD: 'Str0ngProdRedisPass!2026',
+        JWT_ACCESS_SECRET: prodAccess,
+        JWT_REFRESH_SECRET: prodRefresh,
+        CORS_ORIGINS: 'https://erp.acme-corp.com',
+        COOKIE_SECURE: 'true',
+        SWAGGER_ENABLED: 'false',
+        GOOGLE_OAUTH_CLIENT_ID: 'client-id.apps.googleusercontent.com',
+        GOOGLE_OAUTH_CLIENT_SECRET: 'real-oauth-client-secret-value',
+        GOOGLE_OAUTH_REDIRECT_URI: 'http://erp.acme-corp.com/api/auth/google/callback',
+      }),
+    ).toThrow(/GOOGLE_OAUTH_REDIRECT_URI/);
+
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://sf_prod_user:Str0ngProdDbPass!2026@db.internal:5432/salesflow_prod',
+        REDIS_PASSWORD: 'Str0ngProdRedisPass!2026',
+        JWT_ACCESS_SECRET: prodAccess,
+        JWT_REFRESH_SECRET: prodRefresh,
+        CORS_ORIGINS: 'https://erp.acme-corp.com',
+        COOKIE_SECURE: 'true',
+        SWAGGER_ENABLED: 'false',
+        GOOGLE_OAUTH_CLIENT_ID: 'REPLACE_WITH_GOOGLE_CLIENT_ID',
+        GOOGLE_OAUTH_CLIENT_SECRET: 'REPLACE_WITH_GOOGLE_CLIENT_SECRET',
+        GOOGLE_OAUTH_REDIRECT_URI: 'https://erp.acme-corp.com/api/auth/google/callback',
+      }),
+    ).toThrow(/GOOGLE_OAUTH_CLIENT_ID.*GOOGLE_OAUTH_CLIENT_SECRET/);
+  });
+
   it('enforces strong non-placeholder secrets, secure cookies, and strict CORS in production', () => {
     expect(() =>
       validateEnv({
@@ -53,8 +121,8 @@ describe('validateEnv', () => {
       NODE_ENV: 'production',
       DATABASE_URL: 'postgresql://sf_prod_user:Str0ngProdDbPass!2026@db.internal:5432/salesflow_prod',
       REDIS_PASSWORD: 'Str0ngProdRedisPass!2026',
-      JWT_ACCESS_SECRET: '9a7c4e1b8f2d6a035c9e1b7d4a2f8e60c3b5a7d9e1f20486',
-      JWT_REFRESH_SECRET: '4f2b8d6e0a1c9e3b7d5f1a2c8e4b6d09f3a7c5e1b9d20468',
+      JWT_ACCESS_SECRET: prodAccess,
+      JWT_REFRESH_SECRET: prodRefresh,
       CORS_ORIGINS: 'https://erp.salesflow.example.com',
       COOKIE_SECURE: 'true',
       SWAGGER_ENABLED: 'false',
@@ -67,11 +135,14 @@ describe('validateEnv', () => {
     expect(validProd.COOKIE_SECURE).toBe(true);
   });
 
-  it('rejects dev database defaults, empty Redis passwords, local dev JWT keys, and enabled Swagger in production', () => {
+  it('rejects dev database defaults, empty Redis passwords, local dev/exposed JWT keys, and enabled Swagger in production', () => {
     expect(() =>
       validateEnv({
         ...baseEnv,
         NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://salesflow:salesflow_dev@localhost:5432/salesflow_dev',
+        JWT_ACCESS_SECRET: 'local-development-access-token-key-mocked-check',
+        JWT_REFRESH_SECRET: 'automated-test-suite-refresh-key-mocked-check',
         COOKIE_SECURE: 'true',
         SWAGGER_ENABLED: 'false',
         CORS_ORIGINS: 'https://erp.salesflow.example.com',
@@ -84,12 +155,12 @@ describe('validateEnv', () => {
         NODE_ENV: 'production',
         DATABASE_URL: 'postgresql://prod:REPLACE_WITH_STRONG_POSTGRES_PASSWORD@postgres:5432/salesflow',
         REDIS_PASSWORD: 'Str0ngProdRedisPass!2026',
-        JWT_ACCESS_SECRET: '9a7c4e1b8f2d6a035c9e1b7d4a2f8e60c3b5a7d9e1f20486',
-        JWT_REFRESH_SECRET: '4f2b8d6e0a1c9e3b7d5f1a2c8e4b6d09f3a7c5e1b9d20468',
-        CORS_ORIGINS: 'https://erp.salesflow.example.com',
+        JWT_ACCESS_SECRET: prodAccess,
+        JWT_REFRESH_SECRET: prodRefresh,
+        CORS_ORIGINS: '   ',
         COOKIE_SECURE: 'true',
         SWAGGER_ENABLED: 'true',
       }),
-    ).toThrow(/DATABASE_URL.*SWAGGER_ENABLED/);
+    ).toThrow(/DATABASE_URL.*SWAGGER_ENABLED.*CORS_ORIGINS/);
   });
 });
