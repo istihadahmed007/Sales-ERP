@@ -206,17 +206,18 @@ export class GoogleOAuthService {
     if (client?.status === 'ready') {
       try {
         const raw = await client.getdel(key);
-        if (!raw) return null;
-        const parsed = JSON.parse(raw) as Partial<PendingOAuthState>;
-        if (
-          typeof parsed.codeVerifier !== 'string' ||
-          typeof parsed.nonce !== 'string' ||
-          typeof parsed.createdAt !== 'number' ||
-          Date.now() - parsed.createdAt > STATE_TTL_SECONDS * 1000
-        ) {
-          return null;
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<PendingOAuthState>;
+          if (
+            typeof parsed.codeVerifier !== 'string' ||
+            typeof parsed.nonce !== 'string' ||
+            typeof parsed.createdAt !== 'number' ||
+            Date.now() - parsed.createdAt > STATE_TTL_SECONDS * 1000
+          ) {
+            return null;
+          }
+          return parsed as PendingOAuthState;
         }
-        return parsed as PendingOAuthState;
       } catch {
         if (this.appConfig.isProduction) {
           throw new ServiceUnavailableException('Google OAuth requires a healthy Redis state store');
