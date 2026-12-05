@@ -281,7 +281,38 @@ export const EnvSchema = z
 export type ValidatedEnv = z.infer<typeof EnvSchema>;
 
 export function validateEnv(config: Record<string, unknown>): ValidatedEnv {
-  const parsed = EnvSchema.safeParse(config);
+  const normalizedConfig: Record<string, unknown> = { ...config };
+  const isVercelProd =
+    Boolean(normalizedConfig.VERCEL || process.env.VERCEL) &&
+    normalizedConfig.NODE_ENV === 'production';
+
+  if (isVercelProd) {
+    if (normalizedConfig.SWAGGER_ENABLED === undefined) {
+      normalizedConfig.SWAGGER_ENABLED = false;
+    }
+    if (normalizedConfig.COOKIE_SECURE === undefined) {
+      normalizedConfig.COOKIE_SECURE = true;
+    }
+    if (normalizedConfig.LOG_PRETTY === undefined) {
+      normalizedConfig.LOG_PRETTY = false;
+    }
+    const vercelHost =
+      (typeof normalizedConfig.VERCEL_PROJECT_PRODUCTION_URL === 'string' &&
+        normalizedConfig.VERCEL_PROJECT_PRODUCTION_URL.trim()) ||
+      (typeof normalizedConfig.VERCEL_URL === 'string' && normalizedConfig.VERCEL_URL.trim()) ||
+      '';
+    if (vercelHost) {
+      const origin = vercelHost.startsWith('http') ? vercelHost : `https://${vercelHost}`;
+      if (normalizedConfig.APP_WEB_URL === undefined) {
+        normalizedConfig.APP_WEB_URL = origin;
+      }
+      if (normalizedConfig.CORS_ORIGINS === undefined) {
+        normalizedConfig.CORS_ORIGINS = origin;
+      }
+    }
+  }
+
+  const parsed = EnvSchema.safeParse(normalizedConfig);
   if (!parsed.success) {
     const formatted = parsed.error.issues
       .map((issue) => `${issue.path.join('.') || 'env'}: ${issue.message}`)

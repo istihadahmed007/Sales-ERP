@@ -167,17 +167,43 @@ export class GoogleOAuthService {
     }
   }
 
-  private async saveState(state: string, pending: PendingOAuthState): Promise<void> {
-    const key = `oauth:google:state:${state}`;
+  private async getReadyRedisClient(): Promise<ReturnType<RedisService['getClient']> | null> {
     let client: ReturnType<RedisService['getClient']> | null = null;
-
     try {
       client = this.redis.getClient();
     } catch {
-      // Development-only fallback below.
+      return null;
     }
 
-    if (client?.status === 'ready') {
+    if (!client) {
+      return null;
+    }
+
+    if (
+      client.status !== 'ready' &&
+      ['wait', 'connecting', 'connect', 'reconnecting'].includes(client.status) &&
+      typeof this.redis.ping === 'function'
+    ) {
+      try {
+        await Promise.race([
+          this.redis.ping(),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('Redis ping timed out')), 2500),
+          ),
+        ]);
+      } catch {
+        // Handled cleanly below when status remains non-ready.
+      }
+    }
+
+    return client.status === 'ready' ? client : null;
+  }
+
+  private async saveState(state: string, pending: PendingOAuthState): Promise<void> {
+    const key = `oauth:google:state:${state}`;
+    const client = await this.getReadyRedisClient();
+
+    if (client) {
       try {
         await client.set(key, JSON.stringify(pending), 'EX', STATE_TTL_SECONDS);
         return;
@@ -201,15 +227,9 @@ export class GoogleOAuthService {
 
   private async consumeState(state: string): Promise<PendingOAuthState | null> {
     const key = `oauth:google:state:${state}`;
-    let client: ReturnType<RedisService['getClient']> | null = null;
+    const client = await this.getReadyRedisClient();
 
-    try {
-      client = this.redis.getClient();
-    } catch {
-      // Development-only fallback below.
-    }
-
-    if (client?.status === 'ready') {
+    if (client) {
       try {
         const raw = await client.getdel(key);
         if (raw) {

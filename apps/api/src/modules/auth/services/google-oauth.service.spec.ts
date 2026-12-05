@@ -14,6 +14,7 @@ describe('GoogleOAuthService', () => {
       set?: (...args: unknown[]) => Promise<unknown>;
       getdel?: (...args: unknown[]) => Promise<string | null>;
     };
+    redisPing?: () => Promise<string>;
   }) =>
     new GoogleOAuthService(
       {
@@ -24,6 +25,7 @@ describe('GoogleOAuthService', () => {
       } as AppConfigService,
       {
         getClient: () => overrides?.redisClient ?? { status: 'end' },
+        ...(overrides?.redisPing ? { ping: overrides.redisPing } : {}),
       } as unknown as RedisService,
     );
 
@@ -226,5 +228,29 @@ describe('GoogleOAuthService', () => {
     await expect(prodWithRedis.exchangeAuthorizationCode('code', 'unknown-state')).rejects.toThrow(
       BadRequestException,
     );
+
+    // Lazy-connect cold-start Redis transitions cleanly from wait -> ready via ping()
+    const lazyClient = {
+      status: 'wait',
+      set: async (key: unknown, val: unknown) => {
+        redisData.set(String(key), String(val));
+        return 'OK';
+      },
+      getdel: async (key: unknown) => {
+        const val = redisData.get(String(key)) ?? null;
+        redisData.delete(String(key));
+        return val;
+      },
+    };
+    const prodLazyRedis = makeService({
+      isProduction: true,
+      redisClient: lazyClient,
+      redisPing: async () => {
+        lazyClient.status = 'ready';
+        return 'PONG';
+      },
+    });
+    const lazyStart = await prodLazyRedis.createAuthorizationUrl();
+    expect(redisData.has(`oauth:google:state:${lazyStart.state}`)).toBe(true);
   });
 });

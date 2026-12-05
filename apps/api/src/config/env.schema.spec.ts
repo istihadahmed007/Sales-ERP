@@ -186,4 +186,23 @@ describe('validateEnv', () => {
       }),
     ).toThrow(/REDIS_URL/);
   });
+
+  it('applies hardened defaults for Vercel production when boolean flags and web URLs are omitted', () => {
+    const parsed = validateEnv({
+      ...baseEnv,
+      VERCEL: '1',
+      NODE_ENV: 'production',
+      VERCEL_PROJECT_PRODUCTION_URL: 'erp.acme-corp.com',
+      DATABASE_URL: 'postgresql://sf_prod_user:Str0ngProdDbPass!2026@db.internal:5432/salesflow_prod',
+      REDIS_URL: 'rediss://default:UpstashStr0ngRedisPass!2026@us1-redis.upstash.io:6379/0',
+      JWT_ACCESS_SECRET: prodAccess,
+      JWT_REFRESH_SECRET: prodRefresh,
+    });
+
+    expect(parsed.SWAGGER_ENABLED).toBe(false);
+    expect(parsed.COOKIE_SECURE).toBe(true);
+    expect(parsed.LOG_PRETTY).toBe(false);
+    expect(parsed.APP_WEB_URL).toBe('https://erp.acme-corp.com');
+    expect(parsed.CORS_ORIGINS).toBe('https://erp.acme-corp.com');
+  });
 });
