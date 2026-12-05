@@ -1,12 +1,19 @@
 import {
   apiRequest,
+  apiRequestPaginated,
   BranchRecord,
   CompanyRecord,
   CrmLead,
   CrmParty,
+  type PaginationMeta,
   TenantMemberRecord,
   TenantModuleInstallRecord,
 } from './crm-client';
+import {
+  evaluateTenantModuleEntitlement,
+  ResourceCollector,
+  type ResourceLoadFailure,
+} from './resource-loader';
 import { BankAccountRecord } from './accounting-client';
 import {
   DomainEventRecord,
@@ -502,6 +509,9 @@ export interface SalesWorkspaceSnapshot {
   purchaseRequests: PurchaseRequestRecord[];
   tenantModules: TenantModuleInstallRecord[];
   salesEnabled: boolean;
+  moduleCheckKnown: boolean;
+  moduleError: ResourceLoadFailure | null;
+  resourceErrors: ResourceLoadFailure[];
   notifications: AppNotificationRecord[];
   unreadNotificationsCount: number;
   quotations: SalesQuotationRecord[];
@@ -515,42 +525,118 @@ export interface SalesWorkspaceSnapshot {
   targets: SalesTargetRecord[];
   commissionRules: SalesCommissionRuleRecord[];
   commissions: SalesCommissionRecord[];
+  pagination: SalesPaginationMap;
   summary: SalesSummaryReport | null;
   domainEvents: DomainEventRecord[];
+}
+
+export type SalesPagedCollection =
+  | 'quotations'
+  | 'orders'
+  | 'deliveries'
+  | 'invoices'
+  | 'payments'
+  | 'creditNotes'
+  | 'refunds'
+  | 'returns'
+  | 'targets'
+  | 'commissionRules'
+  | 'commissions';
+
+export type SalesPaginationMap = Record<SalesPagedCollection, PaginationMeta>;
+
+export interface SalesSnapshotOptions {
+  pages?: Partial<Record<SalesPagedCollection, number>>;
+  limit?: number;
+}
+
+export const DEFAULT_SALES_PAGE_LIMIT = 20;
+
+export function createEmptyPaginationMeta(limit = DEFAULT_SALES_PAGE_LIMIT): PaginationMeta {
+  return {
+    page: 1,
+    limit: Math.min(100, Math.max(1, Math.trunc(limit))),
+    total: 0,
+    totalPages: 1,
+  };
+}
+
+export function createDefaultSalesPaginationMap(
+  limit = DEFAULT_SALES_PAGE_LIMIT,
+): SalesPaginationMap {
+  return {
+    quotations: createEmptyPaginationMeta(limit),
+    orders: createEmptyPaginationMeta(limit),
+    deliveries: createEmptyPaginationMeta(limit),
+    invoices: createEmptyPaginationMeta(limit),
+    payments: createEmptyPaginationMeta(limit),
+    creditNotes: createEmptyPaginationMeta(limit),
+    refunds: createEmptyPaginationMeta(limit),
+    returns: createEmptyPaginationMeta(limit),
+    targets: createEmptyPaginationMeta(limit),
+    commissionRules: createEmptyPaginationMeta(limit),
+    commissions: createEmptyPaginationMeta(limit),
+  };
 }
 
 export async function fetchSalesWorkspaceSnapshot(
   accessToken: string,
   tenantId: string,
   companyId?: string,
+  options: SalesSnapshotOptions = {},
 ): Promise<SalesWorkspaceSnapshot> {
+  const pageLimit = Math.min(100, Math.max(1, Math.trunc(options.limit ?? DEFAULT_SALES_PAGE_LIMIT)));
+  const pageFor = (key: SalesPagedCollection) =>
+    Math.max(1, Math.trunc(options.pages?.[key] ?? 1));
   const cq = companyId ? `companyId=${companyId}` : '';
   const appendCompany = (base: string) =>
     cq ? `${base}${base.includes('?') ? '&' : '?'}${cq}` : base;
 
-  const [companies, branches, members, tenantModules, notifFeed] = await Promise.all([
+  const collector = new ResourceCollector();
+  const [companies, branches, members, tenantModulesOutcome, notifFeed] = await Promise.all([
     apiRequest<CompanyRecord[]>(accessToken, `/tenants/${tenantId}/companies?limit=100`),
-    apiRequest<BranchRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/branches?limit=100`)).catch(() => []),
-    apiRequest<TenantMemberRecord[]>(accessToken, `/tenants/${tenantId}/members`).catch(() => []),
-    apiRequest<TenantModuleInstallRecord[]>(accessToken, `/business-modules/tenants/${tenantId}`).catch(() => []),
-    apiRequest<NotificationsFeedResponse>(accessToken, appendCompany(`/tenants/${tenantId}/notifications?limit=40`)).catch(
-      () => ({ items: [], unreadCount: 0 }),
+    collector.load(
+      'branches',
+      'Branches',
+      apiRequest<BranchRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/branches?limit=100`)),
+      [],
+    ),
+    collector.load(
+      'members',
+      'Tenant Members',
+      apiRequest<TenantMemberRecord[]>(accessToken, `/tenants/${tenantId}/members`),
+      [],
+    ),
+    collector.settle(
+      'tenantModules',
+      'Business Modules',
+      apiRequest<TenantModuleInstallRecord[]>(accessToken, `/business-modules/tenants/${tenantId}`),
+      [],
+    ),
+    collector.load(
+      'notifications',
+      'Operational Alerts',
+      apiRequest<NotificationsFeedResponse>(accessToken, appendCompany(`/tenants/${tenantId}/notifications?limit=40`)),
+      { items: [], unreadCount: 0 },
     ),
   ]);
 
   const effectiveCompanyId = companyId || companies[0]?.id || '';
-  const salesInstall = tenantModules.find((m) => m.module.key === 'SALES');
-  const salesEnabled =
-    tenantModules.length === 0
-      ? true
-      : salesInstall?.status === 'ENABLED' || salesInstall?.status === 'TRIAL';
+  const tenantModules = tenantModulesOutcome.data;
+  const entitlement = evaluateTenantModuleEntitlement('SALES', tenantModulesOutcome);
 
   const appendEffectiveCompany = (base: string) =>
     effectiveCompanyId
       ? `${base}${base.includes('?') ? '&' : '?'}companyId=${effectiveCompanyId}`
       : base;
 
-  if (!salesEnabled) {
+  const appendPagedCompany = (base: string, key: SalesPagedCollection) => {
+    const withCompany = appendEffectiveCompany(base);
+    const sep = withCompany.includes('?') ? '&' : '?';
+    return `${withCompany}${sep}page=${pageFor(key)}&limit=${pageLimit}`;
+  };
+
+  if (!entitlement.enabled) {
     return {
       companies,
       branches,
@@ -565,6 +651,9 @@ export async function fetchSalesWorkspaceSnapshot(
       purchaseRequests: [],
       tenantModules,
       salesEnabled: false,
+      moduleCheckKnown: entitlement.known,
+      moduleError: entitlement.error,
+      resourceErrors: collector.getErrors(),
       notifications: notifFeed.items,
       unreadNotificationsCount: notifFeed.unreadCount,
       quotations: [],
@@ -578,10 +667,16 @@ export async function fetchSalesWorkspaceSnapshot(
       targets: [],
       commissionRules: [],
       commissions: [],
+      pagination: createDefaultSalesPaginationMap(pageLimit),
       summary: null,
       domainEvents: [],
     };
   }
+
+  const emptyPaged = <T>() => ({
+    items: [] as T[],
+    pagination: createEmptyPaginationMeta(pageLimit),
+  });
 
   const [
     parties,
@@ -592,41 +687,41 @@ export async function fetchSalesWorkspaceSnapshot(
     warehouses,
     bankAccounts,
     purchaseRequests,
-    quotations,
-    orders,
-    deliveries,
-    invoices,
-    payments,
-    creditNotes,
-    refunds,
-    returns,
-    targets,
-    commissionRules,
-    commissions,
+    quotationsPage,
+    ordersPage,
+    deliveriesPage,
+    invoicesPage,
+    paymentsPage,
+    creditNotesPage,
+    refundsPage,
+    returnsPage,
+    targetsPage,
+    commissionRulesPage,
+    commissionsPage,
     summary,
     domainEvents,
   ] = await Promise.all([
-    apiRequest<CrmParty[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/crm/parties?limit=100`)).catch(() => []),
-    apiRequest<CrmLead[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/crm/leads?limit=100`)).catch(() => []),
-    apiRequest<ProductRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/catalog/products?limit=100`)).catch(() => []),
-    apiRequest<PriceListRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/catalog/price-lists`)).catch(() => []),
-    apiRequest<TaxRateRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/catalog/tax-rates`)).catch(() => []),
-    apiRequest<WarehouseRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/inventory/warehouses`)).catch(() => []),
-    apiRequest<BankAccountRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/accounting/bank-accounts`)).catch(() => []),
-    apiRequest<PurchaseRequestRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/procurement/purchase-requests`)).catch(() => []),
-    apiRequest<SalesQuotationRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/sales/quotations`)).catch(() => []),
-    apiRequest<SalesOrderRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/sales/orders`)).catch(() => []),
-    apiRequest<SalesDeliveryRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/sales/deliveries`)).catch(() => []),
-    apiRequest<SalesInvoiceRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/sales/invoices`)).catch(() => []),
-    apiRequest<SalesPaymentRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/sales/payments`)).catch(() => []),
-    apiRequest<SalesCreditNoteRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/sales/credit-notes`)).catch(() => []),
-    apiRequest<SalesRefundRequestRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/sales/refund-requests`)).catch(() => []),
-    apiRequest<SalesReturnRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/sales/returns`)).catch(() => []),
-    apiRequest<SalesTargetRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/sales/targets`)).catch(() => []),
-    apiRequest<SalesCommissionRuleRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/sales/commission-rules`)).catch(() => []),
-    apiRequest<SalesCommissionRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/sales/commissions`)).catch(() => []),
-    apiRequest<SalesSummaryReport>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/sales/reports/summary`)).catch(() => null),
-    apiRequest<DomainEventRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/inventory/domain-events?limit=40`)).catch(() => []),
+    collector.load('parties', 'Customers & Parties', apiRequest<CrmParty[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/crm/parties?limit=100`)), []),
+    collector.load('leads', 'CRM Leads', apiRequest<CrmLead[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/crm/leads?limit=100`)), []),
+    collector.load('products', 'Products', apiRequest<ProductRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/catalog/products?limit=100`)), []),
+    collector.load('priceLists', 'Price Lists', apiRequest<PriceListRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/catalog/price-lists`)), []),
+    collector.load('taxRates', 'Tax Rates', apiRequest<TaxRateRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/catalog/tax-rates`)), []),
+    collector.load('warehouses', 'Warehouses', apiRequest<WarehouseRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/inventory/warehouses`)), []),
+    collector.load('bankAccounts', 'Bank Accounts', apiRequest<BankAccountRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/accounting/bank-accounts`)), []),
+    collector.load('purchaseRequests', 'Purchase Requests', apiRequest<PurchaseRequestRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/procurement/purchase-requests`)), []),
+    collector.load('quotations', 'Quotations', apiRequestPaginated<SalesQuotationRecord>(accessToken, appendPagedCompany(`/tenants/${tenantId}/sales/quotations`, 'quotations')), emptyPaged<SalesQuotationRecord>()),
+    collector.load('orders', 'Sales Orders', apiRequestPaginated<SalesOrderRecord>(accessToken, appendPagedCompany(`/tenants/${tenantId}/sales/orders`, 'orders')), emptyPaged<SalesOrderRecord>()),
+    collector.load('deliveries', 'Deliveries', apiRequestPaginated<SalesDeliveryRecord>(accessToken, appendPagedCompany(`/tenants/${tenantId}/sales/deliveries`, 'deliveries')), emptyPaged<SalesDeliveryRecord>()),
+    collector.load('invoices', 'Sales Invoices', apiRequestPaginated<SalesInvoiceRecord>(accessToken, appendPagedCompany(`/tenants/${tenantId}/sales/invoices`, 'invoices')), emptyPaged<SalesInvoiceRecord>()),
+    collector.load('payments', 'Sales Payments', apiRequestPaginated<SalesPaymentRecord>(accessToken, appendPagedCompany(`/tenants/${tenantId}/sales/payments`, 'payments')), emptyPaged<SalesPaymentRecord>()),
+    collector.load('creditNotes', 'Credit Notes', apiRequestPaginated<SalesCreditNoteRecord>(accessToken, appendPagedCompany(`/tenants/${tenantId}/sales/credit-notes`, 'creditNotes')), emptyPaged<SalesCreditNoteRecord>()),
+    collector.load('refunds', 'Refund Requests', apiRequestPaginated<SalesRefundRequestRecord>(accessToken, appendPagedCompany(`/tenants/${tenantId}/sales/refund-requests`, 'refunds')), emptyPaged<SalesRefundRequestRecord>()),
+    collector.load('returns', 'Sales Returns', apiRequestPaginated<SalesReturnRecord>(accessToken, appendPagedCompany(`/tenants/${tenantId}/sales/returns`, 'returns')), emptyPaged<SalesReturnRecord>()),
+    collector.load('targets', 'Sales Targets', apiRequestPaginated<SalesTargetRecord>(accessToken, appendPagedCompany(`/tenants/${tenantId}/sales/targets`, 'targets')), emptyPaged<SalesTargetRecord>()),
+    collector.load('commissionRules', 'Commission Rules', apiRequestPaginated<SalesCommissionRuleRecord>(accessToken, appendPagedCompany(`/tenants/${tenantId}/sales/commission-rules`, 'commissionRules')), emptyPaged<SalesCommissionRuleRecord>()),
+    collector.load('commissions', 'Sales Commissions', apiRequestPaginated<SalesCommissionRecord>(accessToken, appendPagedCompany(`/tenants/${tenantId}/sales/commissions`, 'commissions')), emptyPaged<SalesCommissionRecord>()),
+    collector.load('summary', 'Sales Summary Report', apiRequest<SalesSummaryReport>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/sales/reports/summary`)), null),
+    collector.load('domainEvents', 'Domain Events', apiRequest<DomainEventRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/inventory/domain-events?limit=40`)), []),
   ]);
 
   return {
@@ -643,19 +738,35 @@ export async function fetchSalesWorkspaceSnapshot(
     purchaseRequests,
     tenantModules,
     salesEnabled: true,
+    moduleCheckKnown: true,
+    moduleError: null,
+    resourceErrors: collector.getErrors(),
     notifications: notifFeed.items,
     unreadNotificationsCount: notifFeed.unreadCount,
-    quotations,
-    orders,
-    deliveries,
-    invoices,
-    payments,
-    creditNotes,
-    refunds,
-    returns,
-    targets,
-    commissionRules,
-    commissions,
+    quotations: quotationsPage.items,
+    orders: ordersPage.items,
+    deliveries: deliveriesPage.items,
+    invoices: invoicesPage.items,
+    payments: paymentsPage.items,
+    creditNotes: creditNotesPage.items,
+    refunds: refundsPage.items,
+    returns: returnsPage.items,
+    targets: targetsPage.items,
+    commissionRules: commissionRulesPage.items,
+    commissions: commissionsPage.items,
+    pagination: {
+      quotations: quotationsPage.pagination,
+      orders: ordersPage.pagination,
+      deliveries: deliveriesPage.pagination,
+      invoices: invoicesPage.pagination,
+      payments: paymentsPage.pagination,
+      creditNotes: creditNotesPage.pagination,
+      refunds: refundsPage.pagination,
+      returns: returnsPage.pagination,
+      targets: targetsPage.pagination,
+      commissionRules: commissionRulesPage.pagination,
+      commissions: commissionsPage.pagination,
+    },
     summary,
     domainEvents,
   };

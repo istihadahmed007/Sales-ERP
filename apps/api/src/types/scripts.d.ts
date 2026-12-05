@@ -47,3 +47,25 @@ declare module '*load-test.mjs' {
     statusCounts: Record<string, number>;
   }>;
 }
+
+declare module '*validate-prod-config.mjs' {
+  export function parseDotEnv(content: string): Record<string, string>;
+  export function auditComposePrecedence(baseComposeContent: string, prodComposeContent: string): string[];
+  export function validateProductionEnv(
+    env: Record<string, string>,
+    options?: { baseComposeContent?: string; prodComposeContent?: string },
+  ): {
+    valid: boolean;
+    checks: Array<{ name: string; ok: boolean; summary: string }>;
+    errors: string[];
+  };
+}
+
+declare module '*check-deploy-gate.mjs' {
+  export function evaluateDeployReadiness(env: Record<string, string | undefined>): {
+    ready: boolean;
+    missingSecrets: string[];
+    missingVars: string[];
+    issues: string[];
+  };
+}

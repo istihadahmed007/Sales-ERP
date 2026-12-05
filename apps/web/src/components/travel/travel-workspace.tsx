@@ -12,6 +12,11 @@ import {
 import { TenantRecord } from '@/lib/api-client';
 import { apiRequest } from '@/lib/crm-client';
 import {
+  ModuleVerificationFailedCard,
+  WorkspaceErrorBanner,
+} from '@/components/workspace-error-banner';
+import { classifyResourceError, type ResourceLoadFailure } from '@/lib/resource-loader';
+import {
   fetchTravelWorkspaceSnapshot,
   toggleCompanyModuleActivation,
   TravelBookingRecord,
@@ -34,6 +39,9 @@ const EMPTY_SNAPSHOT: TravelWorkspaceSnapshot = {
   parties: [],
   companyModules: [],
   travelEnabledForCompany: false,
+  moduleCheckKnown: false,
+  moduleError: null,
+  resourceErrors: [],
   inquiries: [],
   packages: [],
   quotations: [],
@@ -48,7 +56,9 @@ export function TravelWorkspace({ accessToken, tenants, onNotify, onTenantRefres
   const [selectedTenantId, setSelectedTenantId] = useState(tenants[0]?.id ?? '');
   const [selectedCompanyId, setSelectedCompanyId] = useState('');
   const [subTab, setSubTab] = useState<TravelSubTab>('pipeline');
+  const [loading, setLoading] = useState(false);
   const [togglingModule, setTogglingModule] = useState(false);
+  const [loadError, setLoadError] = useState<ResourceLoadFailure | null>(null);
   const [snapshot, setSnapshot] = useState<TravelWorkspaceSnapshot>(EMPTY_SNAPSHOT);
   const [selectedBooking, setSelectedBooking] = useState<TravelBookingRecord | null>(null);
 
@@ -93,25 +103,38 @@ export function TravelWorkspace({ accessToken, tenants, onNotify, onTenantRefres
 
   const refreshWorkspace = useCallback(async () => {
     if (!activeTenantId) return;
+    setLoading(true);
+    setLoadError(null);
     try {
       const next = await fetchTravelWorkspaceSnapshot(
         accessToken,
         activeTenantId,
         selectedCompanyId,
       );
+      if (selectedBooking) {
+        try {
+          const refreshedDetail = await apiRequest<TravelBookingRecord>(
+            accessToken,
+            `/tenants/${activeTenantId}/travel/bookings/${selectedBooking.id}`,
+          );
+          setSelectedBooking(refreshedDetail);
+        } catch (detailErr) {
+          next.resourceErrors = [
+            ...next.resourceErrors,
+            classifyResourceError('bookingDetail', 'Selected Booking Dossier', detailErr),
+          ];
+        }
+      }
       setSnapshot(next);
       if (!selectedCompanyId && next.companies.length > 0) {
         setSelectedCompanyId(next.companies[0]!.id);
       }
-      if (selectedBooking) {
-        const refreshedDetail = await apiRequest<TravelBookingRecord>(
-          accessToken,
-          `/tenants/${activeTenantId}/travel/bookings/${selectedBooking.id}`,
-        ).catch(() => null);
-        if (refreshedDetail) setSelectedBooking(refreshedDetail);
-      }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to load travel operations', 'err');
+      const failure = classifyResourceError('travelWorkspace', 'Travel Workspace', err);
+      setLoadError(failure);
+      onNotify(failure.message, 'err');
+    } finally {
+      setLoading(false);
     }
   }, [accessToken, activeTenantId, onNotify, selectedBooking, selectedCompanyId]);
 
@@ -121,6 +144,7 @@ export function TravelWorkspace({ accessToken, tenants, onNotify, onTenantRefres
     fetchTravelWorkspaceSnapshot(accessToken, activeTenantId, selectedCompanyId)
       .then((next) => {
         if (!active) return;
+        setLoadError(null);
         setSnapshot(next);
         if (!selectedCompanyId && next.companies.length > 0) {
           setSelectedCompanyId(next.companies[0]!.id);
@@ -128,8 +152,13 @@ export function TravelWorkspace({ accessToken, tenants, onNotify, onTenantRefres
       })
       .catch((err) => {
         if (active) {
-          onNotify(err instanceof Error ? err.message : 'Failed to load travel operations', 'err');
+          const failure = classifyResourceError('travelWorkspace', 'Travel Workspace', err);
+          setLoadError(failure);
+          onNotify(failure.message, 'err');
         }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
       });
     return () => {
       active = false;
@@ -563,7 +592,36 @@ export function TravelWorkspace({ accessToken, tenants, onNotify, onTenantRefres
         </div>
       </div>
 
-      {!snapshot.travelEnabledForCompany ? (
+      {loadError && (
+        <WorkspaceErrorBanner
+          title="Unable to load Travel Operations workspace"
+          errors={[loadError]}
+          onRetry={refreshWorkspace}
+          retrying={loading}
+        />
+      )}
+
+      {!loadError && snapshot.resourceErrors.length > 0 && (
+        <WorkspaceErrorBanner
+          title="Some Travel Operations resources failed to load"
+          errors={snapshot.resourceErrors}
+          onRetry={refreshWorkspace}
+          retrying={loading}
+        />
+      )}
+
+      {loadError ? null : !snapshot.moduleCheckKnown && snapshot.moduleError ? (
+        <ModuleVerificationFailedCard
+          moduleName="Travel Operations Extension"
+          error={snapshot.moduleError}
+          onRetry={refreshWorkspace}
+          retrying={loading}
+        />
+      ) : !snapshot.moduleCheckKnown ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-6 text-xs text-slate-600">
+          Checking Travel company activation status and loading bookings...
+        </div>
+      ) : !snapshot.travelEnabledForCompany ? (
         <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-sm text-amber-900">
           Travel Operations (<code className="font-mono">TRAVEL_OPERATIONS</code>) is not active for this company. Click{' '}
           <strong>Activate Travel for Company</strong> above to isolate and enable travel inquiries, packages, bookings, visas, and installment collection for this company.

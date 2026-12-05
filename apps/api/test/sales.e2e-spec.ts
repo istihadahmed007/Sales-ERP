@@ -653,6 +653,48 @@ describe('Complete Sales Management & Cross-Module Integrations (e2e)', () => {
       .set('Authorization', `Bearer ${repA.accessToken}`)
       .expect(201);
 
+    // Bounded & deterministic pagination verification on Sales lists
+    await request(server)
+      .get(`/api/v1/tenants/${tenantAId}/sales/orders?limit=101`)
+      .set('Authorization', `Bearer ${repA.accessToken}`)
+      .expect(400);
+
+    const quotesP1 = await request(server)
+      .get(`/api/v1/tenants/${tenantAId}/sales/quotations?companyId=${companyA1Id}&page=1&limit=1`)
+      .set('Authorization', `Bearer ${repA.accessToken}`)
+      .expect(200);
+    const quotesP2 = await request(server)
+      .get(`/api/v1/tenants/${tenantAId}/sales/quotations?companyId=${companyA1Id}&page=2&limit=1`)
+      .set('Authorization', `Bearer ${repA.accessToken}`)
+      .expect(200);
+    expect(quotesP1.body.data).toHaveLength(1);
+    expect(quotesP2.body.data).toHaveLength(1);
+    expect(quotesP1.body.data[0].id).not.toBe(quotesP2.body.data[0].id);
+    expect(quotesP1.body.pagination).toEqual({
+      page: 1,
+      limit: 1,
+      total: expect.any(Number),
+      totalPages: expect.any(Number),
+    });
+    expect(quotesP1.body.pagination.total).toBeGreaterThanOrEqual(2);
+    expect(quotesP1.body.pagination.totalPages).toBe(quotesP1.body.pagination.total);
+
+    const ordersDefault = await request(server)
+      .get(`/api/v1/tenants/${tenantAId}/sales/orders?companyId=${companyA1Id}`)
+      .set('Authorization', `Bearer ${repA.accessToken}`)
+      .expect(200);
+    expect(ordersDefault.body.pagination.limit).toBe(20);
+    expect(ordersDefault.body.pagination.page).toBe(1);
+    expect(ordersDefault.body.pagination.total).toBeGreaterThanOrEqual(2);
+
+    const paymentsOutOfRange = await request(server)
+      .get(`/api/v1/tenants/${tenantAId}/sales/payments?companyId=${companyA1Id}&page=99&limit=1`)
+      .set('Authorization', `Bearer ${repA.accessToken}`)
+      .expect(200);
+    expect(paymentsOutOfRange.body.data).toEqual([]);
+    expect(paymentsOutOfRange.body.pagination.page).toBe(99);
+    expect(paymentsOutOfRange.body.pagination.total).toBeGreaterThanOrEqual(2);
+
     // Cross-tenant isolation check
     await request(server)
       .get(`/api/v1/tenants/${tenantAId}/sales/orders`)

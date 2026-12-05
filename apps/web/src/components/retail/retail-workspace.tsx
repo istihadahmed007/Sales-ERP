@@ -13,6 +13,11 @@ import {
 import { TenantRecord } from '@/lib/api-client';
 import { apiRequest } from '@/lib/crm-client';
 import {
+  ModuleVerificationFailedCard,
+  WorkspaceErrorBanner,
+} from '@/components/workspace-error-banner';
+import { classifyResourceError, type ResourceLoadFailure } from '@/lib/resource-loader';
+import {
   fetchRetailWorkspaceSnapshot,
   RetailWorkspaceSnapshot,
   toggleCompanyModuleActivation,
@@ -45,6 +50,9 @@ const EMPTY_SNAPSHOT: RetailWorkspaceSnapshot = {
   warehouses: [],
   companyModules: [],
   retailEnabledForCompany: false,
+  moduleCheckKnown: false,
+  moduleError: null,
+  resourceErrors: [],
   terminals: [],
   sessions: [],
   posSales: [],
@@ -60,7 +68,9 @@ export function RetailWorkspace({ accessToken, tenants, onNotify, onTenantRefres
   const [selectedTenantId, setSelectedTenantId] = useState(tenants[0]?.id ?? '');
   const [selectedCompanyId, setSelectedCompanyId] = useState('');
   const [subTab, setSubTab] = useState<RetailSubTab>('pos');
+  const [loading, setLoading] = useState(false);
   const [togglingModule, setTogglingModule] = useState(false);
+  const [loadError, setLoadError] = useState<ResourceLoadFailure | null>(null);
   const [snapshot, setSnapshot] = useState<RetailWorkspaceSnapshot>(EMPTY_SNAPSHOT);
 
   // POS & Session state
@@ -107,6 +117,8 @@ export function RetailWorkspace({ accessToken, tenants, onNotify, onTenantRefres
 
   const refreshWorkspace = useCallback(async () => {
     if (!activeTenantId) return;
+    setLoading(true);
+    setLoadError(null);
     try {
       const next = await fetchRetailWorkspaceSnapshot(
         accessToken,
@@ -118,7 +130,11 @@ export function RetailWorkspace({ accessToken, tenants, onNotify, onTenantRefres
         setSelectedCompanyId(next.companies[0]!.id);
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to load retail extension', 'err');
+      const failure = classifyResourceError('retailWorkspace', 'Retail Workspace', err);
+      setLoadError(failure);
+      onNotify(failure.message, 'err');
+    } finally {
+      setLoading(false);
     }
   }, [accessToken, activeTenantId, onNotify, selectedCompanyId]);
 
@@ -128,6 +144,7 @@ export function RetailWorkspace({ accessToken, tenants, onNotify, onTenantRefres
     fetchRetailWorkspaceSnapshot(accessToken, activeTenantId, selectedCompanyId)
       .then((next) => {
         if (!active) return;
+        setLoadError(null);
         setSnapshot(next);
         if (!selectedCompanyId && next.companies.length > 0) {
           setSelectedCompanyId(next.companies[0]!.id);
@@ -135,8 +152,13 @@ export function RetailWorkspace({ accessToken, tenants, onNotify, onTenantRefres
       })
       .catch((err) => {
         if (active) {
-          onNotify(err instanceof Error ? err.message : 'Failed to load retail extension', 'err');
+          const failure = classifyResourceError('retailWorkspace', 'Retail Workspace', err);
+          setLoadError(failure);
+          onNotify(failure.message, 'err');
         }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
       });
     return () => {
       active = false;
@@ -521,7 +543,36 @@ export function RetailWorkspace({ accessToken, tenants, onNotify, onTenantRefres
         </div>
       </div>
 
-      {!snapshot.retailEnabledForCompany ? (
+      {loadError && (
+        <WorkspaceErrorBanner
+          title="Unable to load Retail & POS workspace"
+          errors={[loadError]}
+          onRetry={refreshWorkspace}
+          retrying={loading}
+        />
+      )}
+
+      {!loadError && snapshot.resourceErrors.length > 0 && (
+        <WorkspaceErrorBanner
+          title="Some Retail Extension resources failed to load"
+          errors={snapshot.resourceErrors}
+          onRetry={refreshWorkspace}
+          retrying={loading}
+        />
+      )}
+
+      {loadError ? null : !snapshot.moduleCheckKnown && snapshot.moduleError ? (
+        <ModuleVerificationFailedCard
+          moduleName="Retail & POS Extension"
+          error={snapshot.moduleError}
+          onRetry={refreshWorkspace}
+          retrying={loading}
+        />
+      ) : !snapshot.moduleCheckKnown ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-6 text-xs text-slate-600">
+          Checking Retail company activation status and loading POS workspace...
+        </div>
+      ) : !snapshot.retailEnabledForCompany ? (
         <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-sm text-amber-900">
           Retail Extension (<code className="font-mono">RETAIL_POS</code>) is not active for this company. Click{' '}
           <strong>Activate Retail for Company</strong> above to enable POS terminals, cashier shifts, online store orders, promotions, and loyalty strictly for this company.

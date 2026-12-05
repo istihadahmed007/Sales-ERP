@@ -8,6 +8,11 @@ import {
   AccountingWorkspaceSnapshot,
   fetchAccountingWorkspaceSnapshot,
 } from '@/lib/accounting-client';
+import {
+  ModuleVerificationFailedCard,
+  WorkspaceErrorBanner,
+} from '@/components/workspace-error-banner';
+import { classifyResourceError, type ResourceLoadFailure } from '@/lib/resource-loader';
 import { AccountingReportsTab } from './accounting-reports-tab';
 import { AccountingJournalsTab } from './accounting-journals-tab';
 import { AccountingSubledgerTab } from './accounting-subledger-tab';
@@ -29,6 +34,9 @@ const EMPTY_SNAPSHOT: AccountingWorkspaceSnapshot = {
   taxRates: [],
   tenantModules: [],
   accountingEnabled: false,
+  moduleCheckKnown: false,
+  moduleError: null,
+  resourceErrors: [],
   accounts: [],
   exchangeRates: [],
   fiscalPeriods: [],
@@ -58,6 +66,7 @@ export function AccountingWorkspace({ accessToken, tenants, onNotify, onTenantRe
   const [loading, setLoading] = useState(false);
   const [enabling, setEnabling] = useState(false);
   const [bootstrapping, setBootstrapping] = useState(false);
+  const [loadError, setLoadError] = useState<ResourceLoadFailure | null>(null);
   const [snapshot, setSnapshot] = useState<AccountingWorkspaceSnapshot>(EMPTY_SNAPSHOT);
 
   const activeTenantId =
@@ -66,6 +75,7 @@ export function AccountingWorkspace({ accessToken, tenants, onNotify, onTenantRe
   const refreshWorkspace = useCallback(async () => {
     if (!activeTenantId) return;
     setLoading(true);
+    setLoadError(null);
     try {
       const next = await fetchAccountingWorkspaceSnapshot(
         accessToken,
@@ -77,7 +87,9 @@ export function AccountingWorkspace({ accessToken, tenants, onNotify, onTenantRe
         setSelectedCompanyId(next.companies[0]!.id);
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to load accounting workspace', 'err');
+      const failure = classifyResourceError('accountingWorkspace', 'Accounting Workspace', err);
+      setLoadError(failure);
+      onNotify(failure.message, 'err');
     } finally {
       setLoading(false);
     }
@@ -89,6 +101,7 @@ export function AccountingWorkspace({ accessToken, tenants, onNotify, onTenantRe
     fetchAccountingWorkspaceSnapshot(accessToken, activeTenantId, selectedCompanyId)
       .then((next) => {
         if (!active) return;
+        setLoadError(null);
         setSnapshot(next);
         if (!selectedCompanyId && next.companies.length > 0) {
           setSelectedCompanyId(next.companies[0]!.id);
@@ -96,8 +109,13 @@ export function AccountingWorkspace({ accessToken, tenants, onNotify, onTenantRe
       })
       .catch((err) => {
         if (active) {
-          onNotify(err instanceof Error ? err.message : 'Failed to load accounting data', 'err');
+          const failure = classifyResourceError('accountingWorkspace', 'Accounting Workspace', err);
+          setLoadError(failure);
+          onNotify(failure.message, 'err');
         }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
       });
     return () => {
       active = false;
@@ -226,7 +244,36 @@ export function AccountingWorkspace({ accessToken, tenants, onNotify, onTenantRe
         </div>
       </div>
 
-      {!snapshot.accountingEnabled ? (
+      {loadError && (
+        <WorkspaceErrorBanner
+          title="Unable to load Accounting workspace"
+          errors={[loadError]}
+          onRetry={refreshWorkspace}
+          retrying={loading}
+        />
+      )}
+
+      {!loadError && snapshot.resourceErrors.length > 0 && (
+        <WorkspaceErrorBanner
+          title="Some Accounting or Ledger resources failed to load"
+          errors={snapshot.resourceErrors}
+          onRetry={refreshWorkspace}
+          retrying={loading}
+        />
+      )}
+
+      {loadError ? null : !snapshot.moduleCheckKnown && snapshot.moduleError ? (
+        <ModuleVerificationFailedCard
+          moduleName="Double-Entry Accounting"
+          error={snapshot.moduleError}
+          onRetry={refreshWorkspace}
+          retrying={loading}
+        />
+      ) : !snapshot.moduleCheckKnown ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-6 text-xs text-slate-600">
+          Checking Accounting module status and loading ledger...
+        </div>
+      ) : !snapshot.accountingEnabled ? (
         <div className="rounded-xl border border-amber-200 bg-amber-50 p-8 text-center">
           <Landmark className="mx-auto h-10 w-10 text-amber-600" />
           <h3 className="mt-3 text-base font-semibold text-slate-900">

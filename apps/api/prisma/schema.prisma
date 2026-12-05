@@ -119,8 +119,9 @@ model User {
   timezone          String     @default("UTC") @db.VarChar(64)
   status            UserStatus @default(PENDING_VERIFICATION)
   emailVerifiedAt   DateTime?  @map("email_verified_at") @db.Timestamptz(6)
-  tokenVersion      Int        @default(1) @map("token_version")
-  failedLoginCount  Int        @default(0) @map("failed_login_count")
+  tokenVersion       Int        @default(1) @map("token_version")
+  isPlatformOperator Boolean    @default(false) @map("is_platform_operator")
+  failedLoginCount   Int        @default(0) @map("failed_login_count")
   lockedUntil       DateTime?  @map("locked_until") @db.Timestamptz(6)
   lastLoginAt       DateTime?  @map("last_login_at") @db.Timestamptz(6)
   passwordChangedAt DateTime?  @map("password_changed_at") @db.Timestamptz(6)
@@ -3395,6 +3396,7 @@ model SalesQuotation {
   @@unique([companyId, quotationNumber])
   @@unique([companyId, id])
   @@index([tenantId, companyId, status])
+  @@index([tenantId, companyId, createdAt, id])
   @@index([tenantId, customerId])
   @@map("sales_quotations")
 }
@@ -3485,6 +3487,7 @@ model SalesOrder {
   @@unique([companyId, idempotencyKey])
   @@unique([companyId, id])
   @@index([tenantId, companyId, status, orderDate])
+  @@index([tenantId, companyId, orderDate, id])
   @@index([tenantId, customerId])
   @@map("sales_orders")
 }
@@ -3559,6 +3562,7 @@ model SalesDelivery {
   @@unique([companyId, deliveryNumber])
   @@unique([companyId, id])
   @@index([tenantId, companyId, status])
+  @@index([tenantId, companyId, createdAt, id])
   @@index([salesOrderId])
   @@map("sales_deliveries")
 }
@@ -3636,6 +3640,7 @@ model SalesInvoice {
   @@unique([companyId, idempotencyKey])
   @@unique([companyId, id])
   @@index([tenantId, companyId, status, dueDate])
+  @@index([tenantId, companyId, issueDate, id])
   @@index([tenantId, customerId])
   @@map("sales_invoices")
 }
@@ -3704,6 +3709,7 @@ model SalesPayment {
   @@unique([companyId, idempotencyKey])
   @@unique([companyId, id])
   @@index([tenantId, companyId, paymentDate])
+  @@index([tenantId, companyId, paymentDate, id])
   @@map("sales_payments")
 }
 
@@ -3765,6 +3771,7 @@ model SalesCreditNote {
   @@unique([companyId, idempotencyKey])
   @@unique([companyId, id])
   @@index([tenantId, companyId, issueDate])
+  @@index([tenantId, companyId, issueDate, id])
   @@map("sales_credit_notes")
 }
 
@@ -3830,6 +3837,7 @@ model SalesRefundRequest {
   @@unique([companyId, refundNumber])
   @@unique([companyId, id])
   @@index([tenantId, companyId, status])
+  @@index([tenantId, companyId, createdAt, id])
   @@map("sales_refund_requests")
 }
 
@@ -3871,6 +3879,7 @@ model SalesReturn {
   @@unique([companyId, returnNumber])
   @@unique([companyId, id])
   @@index([tenantId, companyId, status])
+  @@index([tenantId, companyId, returnDate, id])
   @@map("sales_returns")
 }
 
@@ -3919,6 +3928,7 @@ model SalesTarget {
   user    User?   @relation("SalesTargetOwner", fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([tenantId, companyId, periodStart, periodEnd])
+  @@index([tenantId, companyId, periodEnd, createdAt, id])
   @@map("sales_targets")
 }
 
@@ -3940,6 +3950,7 @@ model SalesCommissionRule {
 
   @@unique([companyId, code])
   @@index([tenantId, companyId, isActive])
+  @@index([tenantId, companyId, createdAt, id])
   @@map("sales_commission_rules")
 }
 
@@ -3973,6 +3984,7 @@ model SalesCommission {
 
   @@unique([companyId, commissionNumber])
   @@index([tenantId, companyId, salespersonUserId, status])
+  @@index([tenantId, companyId, calculatedAt, id])
   @@map("sales_commissions")
 }
 
@@ -4225,6 +4237,7 @@ model WorkflowExecution {
   @@unique([tenantId, executionNumber])
   @@unique([tenantId, id])
   @@index([tenantId, workflowId, status, createdAt])
+  @@index([tenantId, companyId, createdAt, id])
   @@map("workflow_executions")
 }
 
@@ -4307,6 +4320,7 @@ model WorkflowApprovalRequest {
 
   @@unique([tenantId, stepExecutionId])
   @@index([tenantId, companyId, status, createdAt])
+  @@index([tenantId, companyId, createdAt, id])
   @@map("workflow_approval_requests")
 }
 
@@ -4601,6 +4615,7 @@ model PosSale {
   @@unique([companyId, receiptNumber])
   @@unique([companyId, id])
   @@index([tenantId, companyId, sessionId, soldAt])
+  @@index([tenantId, companyId, soldAt, id])
   @@map("pos_sales")
 }
 
@@ -4687,6 +4702,7 @@ model OnlineOrder {
   @@unique([companyId, orderNumber])
   @@unique([companyId, id])
   @@index([tenantId, companyId, status, placedAt])
+  @@index([tenantId, companyId, placedAt, id])
   @@map("online_orders")
 }
 
@@ -5054,6 +5070,7 @@ model TravelBooking {
   @@unique([companyId, bookingNumber])
   @@unique([companyId, id])
   @@index([tenantId, companyId, status, departureDate])
+  @@index([tenantId, companyId, createdAt, id])
   @@map("travel_bookings")
 }
 

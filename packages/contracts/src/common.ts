@@ -44,4 +44,12 @@ export const PaginationQuerySchema = z.object({
   search: z.string().trim().max(120).optional(),
 });
 
+export const PaginationMetaSchema = z.object({
+  page: z.number().int().min(1),
+  limit: z.number().int().min(1).max(100),
+  total: z.number().int().min(0),
+  totalPages: z.number().int().min(1),
+});
+
 export type PaginationQuery = z.infer<typeof PaginationQuerySchema>;
+export type PaginationMetaContract = z.infer<typeof PaginationMetaSchema>;

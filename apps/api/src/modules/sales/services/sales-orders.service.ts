@@ -24,6 +24,10 @@ import {
   assertRecordScopeAccess,
   buildScopedLocationFilter,
 } from '../../../common/utils/scope-helper';
+import {
+  buildPaginatedResponse,
+  resolvePaginationParams,
+} from '../../../common/utils/pagination';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { AccountingLedgerService } from '../../accounting/services/accounting-ledger.service';
 import { AuditService } from '../../audit/audit.service';
@@ -204,31 +208,41 @@ export class SalesOrdersService {
       query.companyId,
       query.branchId,
     );
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.SalesQuotationWhereInput = {
+      tenantId,
+      ...locationFilter,
+      ...(query.customerId ? { customerId: query.customerId } : {}),
+      ...(query.status ? { status: query.status as SalesQuotationStatus } : {}),
+    };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null, branchId: query.branchId ?? null },
-      (tx) =>
-        tx.salesQuotation.findMany({
-          where: {
-            tenantId,
-            ...locationFilter,
-            ...(query.customerId ? { customerId: query.customerId } : {}),
-            ...(query.status ? { status: query.status as SalesQuotationStatus } : {}),
-          },
-          include: {
-            customer: { select: { id: true, code: true, name: true, email: true } },
-            lead: { select: { id: true, code: true, fullName: true } },
-            salesperson: { select: { id: true, displayName: true } },
-            items: {
-              include: {
-                product: { select: { id: true, sku: true, name: true, unitOfMeasure: true } },
-                taxRate: { select: { id: true, code: true, name: true, ratePercent: true } },
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.salesQuotation.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              customer: { select: { id: true, code: true, name: true, email: true } },
+              lead: { select: { id: true, code: true, fullName: true } },
+              salesperson: { select: { id: true, displayName: true } },
+              items: {
+                include: {
+                  product: { select: { id: true, sku: true, name: true, unitOfMeasure: true } },
+                  taxRate: { select: { id: true, code: true, name: true, ratePercent: true } },
+                },
+                orderBy: { lineNumber: 'asc' },
               },
-              orderBy: { lineNumber: 'asc' },
             },
-          },
-          orderBy: { createdAt: 'desc' },
-        }),
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          }),
+          tx.salesQuotation.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 
@@ -859,31 +873,41 @@ export class SalesOrdersService {
       query.companyId,
       query.branchId,
     );
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.SalesOrderWhereInput = {
+      tenantId,
+      ...locationFilter,
+      ...(query.customerId ? { customerId: query.customerId } : {}),
+      ...(query.status ? { status: query.status as SalesOrderStatus } : {}),
+    };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null, branchId: query.branchId ?? null },
-      (tx) =>
-        tx.salesOrder.findMany({
-          where: {
-            tenantId,
-            ...locationFilter,
-            ...(query.customerId ? { customerId: query.customerId } : {}),
-            ...(query.status ? { status: query.status as SalesOrderStatus } : {}),
-          },
-          include: {
-            customer: { select: { id: true, code: true, name: true, email: true } },
-            salesperson: { select: { id: true, displayName: true } },
-            warehouse: { select: { id: true, code: true, name: true } },
-            linkedPurchaseRequest: { select: { id: true, requestNumber: true, status: true } },
-            items: {
-              include: {
-                product: { select: { id: true, sku: true, name: true, itemType: true, trackInventory: true } },
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.salesOrder.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              customer: { select: { id: true, code: true, name: true, email: true } },
+              salesperson: { select: { id: true, displayName: true } },
+              warehouse: { select: { id: true, code: true, name: true } },
+              linkedPurchaseRequest: { select: { id: true, requestNumber: true, status: true } },
+              items: {
+                include: {
+                  product: { select: { id: true, sku: true, name: true, itemType: true, trackInventory: true } },
+                },
+                orderBy: { lineNumber: 'asc' },
               },
-              orderBy: { lineNumber: 'asc' },
             },
-          },
-          orderBy: { orderDate: 'desc' },
-        }),
+            orderBy: [{ orderDate: 'desc' }, { id: 'desc' }],
+          }),
+          tx.salesOrder.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 

@@ -22,6 +22,10 @@ import {
   buildScopedCompanyFilter,
   buildScopedLocationFilter,
 } from '../../../common/utils/scope-helper';
+import {
+  buildPaginatedResponse,
+  resolvePaginationParams,
+} from '../../../common/utils/pagination';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { AccountingSubledgerService } from '../../accounting/services/accounting-subledger.service';
 import { roundMoney } from '../../accounting/utils/accounting-math';
@@ -64,18 +68,25 @@ export class SalesReportsService {
       query.companyId,
       query.branchId,
     );
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.SalesTargetWhereInput = { tenantId, ...locationFilter };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null },
       async (tx) => {
-        const targets = await tx.salesTarget.findMany({
-          where: { tenantId, ...locationFilter },
-          include: {
-            branch: { select: { id: true, code: true, name: true } },
-            user: { select: { id: true, displayName: true, email: true } },
-          },
-          orderBy: [{ periodEnd: 'desc' }, { createdAt: 'desc' }],
-        });
+        const [targets, total] = await Promise.all([
+          tx.salesTarget.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              branch: { select: { id: true, code: true, name: true } },
+              user: { select: { id: true, displayName: true, email: true } },
+            },
+            orderBy: [{ periodEnd: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+          }),
+          tx.salesTarget.count({ where }),
+        ]);
 
         const enriched = [];
         for (const t of targets) {
@@ -99,7 +110,7 @@ export class SalesReportsService {
           });
         }
 
-        return enriched;
+        return buildPaginatedResponse(enriched, total, page, limit);
       },
     );
   }
@@ -184,14 +195,24 @@ export class SalesReportsService {
       PERMISSION_KEYS.SALES_COMMISSION_READ,
       query.companyId,
     );
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.SalesCommissionRuleWhereInput = { tenantId, ...companyFilter };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null },
-      (tx) =>
-        tx.salesCommissionRule.findMany({
-          where: { tenantId, ...companyFilter },
-          orderBy: { createdAt: 'desc' },
-        }),
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.salesCommissionRule.findMany({
+            where,
+            skip,
+            take: limit,
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          }),
+          tx.salesCommissionRule.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 
@@ -238,19 +259,29 @@ export class SalesReportsService {
       query.companyId,
       query.branchId,
     );
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.SalesCommissionWhereInput = { tenantId, ...locationFilter };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null },
-      (tx) =>
-        tx.salesCommission.findMany({
-          where: { tenantId, ...locationFilter },
-          include: {
-            salesperson: { select: { id: true, displayName: true, email: true } },
-            salesOrder: { select: { id: true, orderNumber: true } },
-            salesInvoice: { select: { id: true, invoiceNumber: true, totalAmount: true } },
-          },
-          orderBy: { calculatedAt: 'desc' },
-        }),
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.salesCommission.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              salesperson: { select: { id: true, displayName: true, email: true } },
+              salesOrder: { select: { id: true, orderNumber: true } },
+              salesInvoice: { select: { id: true, invoiceNumber: true, totalAmount: true } },
+            },
+            orderBy: [{ calculatedAt: 'desc' }, { id: 'desc' }],
+          }),
+          tx.salesCommission.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 

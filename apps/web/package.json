@@ -6,9 +6,11 @@
   "description": "SalesFlow ERP Next.js Web Shell",
   "scripts": {
     "dev": "next dev --port 3000",
+    "prebuild": "npm run build --prefix ../../packages/shared && npm run build --prefix ../../packages/contracts",
     "build": "next build",
     "start": "next start --port 3000",
     "lint": "eslint src",
+    "pretypecheck": "npm run build --prefix ../../packages/shared && npm run build --prefix ../../packages/contracts && next typegen",
     "typecheck": "tsc --noEmit",
     "test": "node --test src/**/*.test.ts"
   },

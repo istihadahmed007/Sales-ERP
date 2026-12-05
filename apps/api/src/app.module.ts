@@ -22,6 +22,7 @@ import { MonitoringModule } from './modules/monitoring/monitoring.module';
 import { HttpTelemetryInterceptor } from './modules/monitoring/http-telemetry.interceptor';
 import { AuthModule } from './modules/auth/auth.module';
 import { JwtAuthGuard } from './modules/auth/guards/jwt-auth.guard';
+import { PlatformOperatorGuard } from './modules/auth/guards/platform-operator.guard';
 import { BusinessModulesModule } from './modules/business-modules/business-modules.module';
 import { CatalogModule } from './modules/catalog/catalog.module';
 import { CrmModule } from './modules/crm/crm.module';
@@ -134,6 +135,10 @@ import { WorkflowsModule } from './modules/workflows/workflows.module';
     {
       provide: APP_GUARD,
       useClass: PermissionsGuard,
+    },
+    {
+      provide: APP_GUARD,
+      useClass: PlatformOperatorGuard,
     },
     {
       provide: APP_FILTER,

@@ -484,10 +484,20 @@ describe('Production Readiness Audit — Security, Concurrency, Parity, Monitori
     expect(loadResult.statusCounts['429'] ?? 0).toBe(0);
     expect(loadResult.latencyMs.p95).toBeLessThan(1000);
 
+    await request(server)
+      .get('/api/v1/system/monitoring')
+      .set('Authorization', `Bearer ${ownerA.accessToken}`)
+      .expect(403);
+
+    const ownerDb = prisma.state.users.find((u) => u.id === ownerA.user.id);
+    if (!ownerDb) throw new Error('Missing ownerA in memory DB');
+    ownerDb.isPlatformOperator = true;
+
     const monRes = await request(server)
       .get('/api/v1/system/monitoring')
       .set('Authorization', `Bearer ${ownerA.accessToken}`)
       .expect(200);
+    ownerDb.isPlatformOperator = false;
     expect(monRes.body.data.requests.total).toBeGreaterThanOrEqual(loadResult.totalRequests);
     expect(monRes.body.data.requests.status5xx).toBe(0);
   });

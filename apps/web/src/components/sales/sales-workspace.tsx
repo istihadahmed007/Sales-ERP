@@ -13,10 +13,17 @@ import {
 import { TenantRecord } from '@/lib/api-client';
 import { apiRequest } from '@/lib/crm-client';
 import {
+  createDefaultSalesPaginationMap,
   fetchSalesWorkspaceSnapshot,
   PrintableSalesDocument,
+  SalesPagedCollection,
   SalesWorkspaceSnapshot,
 } from '@/lib/sales-client';
+import {
+  ModuleVerificationFailedCard,
+  WorkspaceErrorBanner,
+} from '@/components/workspace-error-banner';
+import { classifyResourceError, type ResourceLoadFailure } from '@/lib/resource-loader';
 import { SalesPrintPreviewModal } from './sales-print-preview';
 import { SalesReportsTab } from './sales-reports-tab';
 import { SalesPipelineTab } from './sales-pipeline-tab';
@@ -45,6 +52,9 @@ const EMPTY_SNAPSHOT: SalesWorkspaceSnapshot = {
   purchaseRequests: [],
   tenantModules: [],
   salesEnabled: false,
+  moduleCheckKnown: false,
+  moduleError: null,
+  resourceErrors: [],
   notifications: [],
   unreadNotificationsCount: 0,
   quotations: [],
@@ -58,6 +68,7 @@ const EMPTY_SNAPSHOT: SalesWorkspaceSnapshot = {
   targets: [],
   commissionRules: [],
   commissions: [],
+  pagination: createDefaultSalesPaginationMap(),
   summary: null,
   domainEvents: [],
 };
@@ -65,9 +76,12 @@ const EMPTY_SNAPSHOT: SalesWorkspaceSnapshot = {
 export function SalesWorkspace({ accessToken, tenants, onNotify, onTenantRefresh }: Props) {
   const [selectedTenantId, setSelectedTenantId] = useState(tenants[0]?.id ?? '');
   const [selectedCompanyId, setSelectedCompanyId] = useState('');
+  const [pages, setPages] = useState<Partial<Record<SalesPagedCollection, number>>>({});
   const [subTab, setSubTab] = useState<SalesSubTab>('pipeline');
   const [showNotifications, setShowNotifications] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [enabling, setEnabling] = useState(false);
+  const [loadError, setLoadError] = useState<ResourceLoadFailure | null>(null);
   const [snapshot, setSnapshot] = useState<SalesWorkspaceSnapshot>(EMPTY_SNAPSHOT);
   const [printDoc, setPrintDoc] = useState<PrintableSalesDocument | null>(null);
 
@@ -76,27 +90,42 @@ export function SalesWorkspace({ accessToken, tenants, onNotify, onTenantRefresh
 
   const refreshWorkspace = useCallback(async () => {
     if (!activeTenantId) return;
+    setLoading(true);
+    setLoadError(null);
     try {
       const next = await fetchSalesWorkspaceSnapshot(
         accessToken,
         activeTenantId,
         selectedCompanyId,
+        { pages },
       );
       setSnapshot(next);
       if (!selectedCompanyId && next.companies.length > 0) {
         setSelectedCompanyId(next.companies[0]!.id);
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to load sales workspace', 'err');
+      const failure = classifyResourceError('salesWorkspace', 'Sales Workspace', err);
+      setLoadError(failure);
+      onNotify(failure.message, 'err');
+    } finally {
+      setLoading(false);
     }
-  }, [accessToken, activeTenantId, onNotify, selectedCompanyId]);
+  }, [accessToken, activeTenantId, onNotify, pages, selectedCompanyId]);
+
+  const handlePageChange = useCallback((collection: SalesPagedCollection, nextPage: number) => {
+    setPages((prev) => ({
+      ...prev,
+      [collection]: Math.max(1, nextPage),
+    }));
+  }, []);
 
   useEffect(() => {
     if (!activeTenantId) return;
     let active = true;
-    fetchSalesWorkspaceSnapshot(accessToken, activeTenantId, selectedCompanyId)
+    fetchSalesWorkspaceSnapshot(accessToken, activeTenantId, selectedCompanyId, { pages })
       .then((next) => {
         if (!active) return;
+        setLoadError(null);
         setSnapshot(next);
         if (!selectedCompanyId && next.companies.length > 0) {
           setSelectedCompanyId(next.companies[0]!.id);
@@ -104,13 +133,18 @@ export function SalesWorkspace({ accessToken, tenants, onNotify, onTenantRefresh
       })
       .catch((err) => {
         if (active) {
-          onNotify(err instanceof Error ? err.message : 'Failed to load sales data', 'err');
+          const failure = classifyResourceError('salesWorkspace', 'Sales Workspace', err);
+          setLoadError(failure);
+          onNotify(failure.message, 'err');
         }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
       });
     return () => {
       active = false;
     };
-  }, [accessToken, activeTenantId, onNotify, selectedCompanyId]);
+  }, [accessToken, activeTenantId, onNotify, pages, selectedCompanyId]);
 
   const effectiveCompany =
     snapshot.companies.find((c) => c.id === selectedCompanyId) ?? snapshot.companies[0];
@@ -305,7 +339,36 @@ export function SalesWorkspace({ accessToken, tenants, onNotify, onTenantRefresh
         </div>
       )}
 
-      {!snapshot.salesEnabled ? (
+      {loadError && (
+        <WorkspaceErrorBanner
+          title="Unable to load Sales workspace"
+          errors={[loadError]}
+          onRetry={refreshWorkspace}
+          retrying={loading}
+        />
+      )}
+
+      {!loadError && snapshot.resourceErrors.length > 0 && (
+        <WorkspaceErrorBanner
+          title="Some Sales resources failed to load"
+          errors={snapshot.resourceErrors}
+          onRetry={refreshWorkspace}
+          retrying={loading}
+        />
+      )}
+
+      {loadError ? null : !snapshot.moduleCheckKnown && snapshot.moduleError ? (
+        <ModuleVerificationFailedCard
+          moduleName="Sales Management"
+          error={snapshot.moduleError}
+          onRetry={refreshWorkspace}
+          retrying={loading}
+        />
+      ) : !snapshot.moduleCheckKnown ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-6 text-xs text-slate-600">
+          Checking Sales Management module status and loading records...
+        </div>
+      ) : !snapshot.salesEnabled ? (
         <div className="rounded-xl border border-amber-300 bg-amber-50 p-6">
           <h3 className="text-sm font-semibold text-amber-900">
             Sales Management Module Is Not Enabled
@@ -375,6 +438,8 @@ export function SalesWorkspace({ accessToken, tenants, onNotify, onTenantRefresh
               quotations={snapshot.quotations}
               orders={snapshot.orders}
               deliveries={snapshot.deliveries}
+              pagination={snapshot.pagination}
+              onPageChange={handlePageChange}
               onRefresh={refreshWorkspace}
               onNotify={onNotify}
               onPrintDocument={(kind, id) => handlePrintDocument(kind, id)}
@@ -395,6 +460,8 @@ export function SalesWorkspace({ accessToken, tenants, onNotify, onTenantRefresh
               creditNotes={snapshot.creditNotes}
               refunds={snapshot.refunds}
               returns={snapshot.returns}
+              pagination={snapshot.pagination}
+              onPageChange={handlePageChange}
               onRefresh={refreshWorkspace}
               onNotify={onNotify}
               onPrintDocument={(kind, id) => handlePrintDocument(kind, id)}

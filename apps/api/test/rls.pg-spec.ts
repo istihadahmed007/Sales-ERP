@@ -1,11 +1,12 @@
 import { PrismaClient } from '@prisma/client';
 import crypto from 'node:crypto';
+import { resolveLivePgDescribe } from './helpers/live-infra-gate';
 
 /**
  * Real PostgreSQL Row-Level Security integration test suite.
- * Runs against a live PostgreSQL instance when RUN_PG_RLS_TESTS=true.
+ * Runs against a live disposable PostgreSQL instance when RUN_PG_RLS_TESTS=true.
  */
-const describeIfPg = process.env.RUN_PG_RLS_TESTS === 'true' ? describe : describe.skip;
+const describeIfPg = resolveLivePgDescribe();
 
 describeIfPg('PostgreSQL Row-Level Security (Live DB)', () => {
   const prisma = new PrismaClient();

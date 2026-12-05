@@ -27,6 +27,10 @@ import {
 } from '@prisma/client';
 import { WorkflowGraph, WorkflowNode } from '@salesflow/contracts';
 import {
+  buildPaginatedResponse,
+  resolvePaginationParams,
+} from '../../../common/utils/pagination';
+import {
   BUSINESS_MODULE_KEYS,
   PERMISSION_KEYS,
   WORKFLOW_EVENT_KEYS,
@@ -130,23 +134,33 @@ export class WorkflowEngineService implements OnModuleInit {
     const effectiveFilter: Prisma.WorkflowDefinitionWhereInput = query.companyId
       ? { AND: [locationFilter, { OR: [{ companyId: null }, { companyId: query.companyId }] }] }
       : {};
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.WorkflowDefinitionWhereInput = {
+      tenantId,
+      ...effectiveFilter,
+      ...(query.status ? { status: query.status } : {}),
+      ...(query.eventName ? { eventName: query.eventName } : {}),
+    };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null, branchId: query.branchId ?? null },
-      (tx) =>
-        tx.workflowDefinition.findMany({
-          where: {
-            tenantId,
-            ...effectiveFilter,
-            ...(query.status ? { status: query.status } : {}),
-            ...(query.eventName ? { eventName: query.eventName } : {}),
-          },
-          include: {
-            createdBy: { select: { id: true, displayName: true, email: true } },
-            _count: { select: { executions: true, approvals: true } },
-          },
-          orderBy: { createdAt: 'desc' },
-        }),
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.workflowDefinition.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              createdBy: { select: { id: true, displayName: true, email: true } },
+              _count: { select: { executions: true, approvals: true } },
+            },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          }),
+          tx.workflowDefinition.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 
@@ -2084,24 +2098,36 @@ export class WorkflowEngineService implements OnModuleInit {
     const effectiveFilter: Prisma.WorkflowExecutionWhereInput = query.companyId
       ? { AND: [locationFilter, { OR: [{ companyId: null }, { companyId: query.companyId }] }] }
       : {};
+    const { page, limit, skip } = resolvePaginationParams({
+      ...query,
+      limit: query.limit ?? 50,
+    });
+    const where: Prisma.WorkflowExecutionWhereInput = {
+      tenantId,
+      ...effectiveFilter,
+      ...(query.workflowId ? { workflowId: query.workflowId } : {}),
+    };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null },
-      (tx) =>
-        tx.workflowExecution.findMany({
-          where: {
-            tenantId,
-            ...effectiveFilter,
-            ...(query.workflowId ? { workflowId: query.workflowId } : {}),
-          },
-          include: {
-            workflow: { select: { id: true, key: true, name: true, triggerType: true } },
-            steps: { orderBy: { sequenceNumber: 'asc' } },
-            approvals: true,
-          },
-          orderBy: { createdAt: 'desc' },
-          take: query.limit ?? 50,
-        }),
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.workflowExecution.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              workflow: { select: { id: true, key: true, name: true, triggerType: true } },
+              steps: { orderBy: { sequenceNumber: 'asc' } },
+              approvals: true,
+            },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          }),
+          tx.workflowExecution.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 
@@ -2121,18 +2147,28 @@ export class WorkflowEngineService implements OnModuleInit {
     const effectiveFilter: Prisma.WorkflowApprovalRequestWhereInput = query.companyId
       ? { AND: [locationFilter, { OR: [{ companyId: null }, { companyId: query.companyId }] }] }
       : {};
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.WorkflowApprovalRequestWhereInput = { tenantId, ...effectiveFilter };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null },
-      (tx) =>
-        tx.workflowApprovalRequest.findMany({
-          where: { tenantId, ...effectiveFilter },
-          include: {
-            workflow: { select: { id: true, key: true, name: true } },
-            decidedBy: { select: { id: true, displayName: true, email: true } },
-          },
-          orderBy: { createdAt: 'desc' },
-        }),
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.workflowApprovalRequest.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              workflow: { select: { id: true, key: true, name: true } },
+              decidedBy: { select: { id: true, displayName: true, email: true } },
+            },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          }),
+          tx.workflowApprovalRequest.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 
@@ -2145,22 +2181,34 @@ export class WorkflowEngineService implements OnModuleInit {
     assertRecordScopeAccess(this.rbacService, scope, PERMISSION_KEYS.WORKFLOW_READ, {
       companyId: query.companyId,
     });
+    const { page, limit, skip } = resolvePaginationParams({
+      ...query,
+      limit: query.limit ?? 60,
+    });
+    const where: Prisma.CommunicationDeliveryLogWhereInput = {
+      tenantId,
+      ...(query.companyId ? { OR: [{ companyId: null }, { companyId: query.companyId }] } : {}),
+      ...(query.channel ? { channel: query.channel } : {}),
+    };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null },
-      (tx) =>
-        tx.communicationDeliveryLog.findMany({
-          where: {
-            tenantId,
-            ...(query.companyId ? { OR: [{ companyId: null }, { companyId: query.companyId }] } : {}),
-            ...(query.channel ? { channel: query.channel } : {}),
-          },
-          include: {
-            template: { select: { id: true, key: true, name: true, whatsappApprovalStatus: true } },
-          },
-          orderBy: { createdAt: 'desc' },
-          take: query.limit ?? 60,
-        }),
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.communicationDeliveryLog.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              template: { select: { id: true, key: true, name: true, whatsappApprovalStatus: true } },
+            },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          }),
+          tx.communicationDeliveryLog.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 

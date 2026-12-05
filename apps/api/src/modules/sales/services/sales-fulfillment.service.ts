@@ -21,6 +21,10 @@ import {
   assertRecordScopeAccess,
   buildScopedLocationFilter,
 } from '../../../common/utils/scope-helper';
+import {
+  buildPaginatedResponse,
+  resolvePaginationParams,
+} from '../../../common/utils/pagination';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { AccountingSubledgerService } from '../../accounting/services/accounting-subledger.service';
 import { roundMoney } from '../../accounting/utils/accounting-math';
@@ -88,28 +92,38 @@ export class SalesFulfillmentService {
       query.companyId,
       query.branchId,
     );
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.SalesDeliveryWhereInput = {
+      tenantId,
+      ...locationFilter,
+      ...(query.status ? { status: query.status as SalesDeliveryStatus } : {}),
+    };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null, branchId: query.branchId ?? null },
-      (tx) =>
-        tx.salesDelivery.findMany({
-          where: {
-            tenantId,
-            ...locationFilter,
-            ...(query.status ? { status: query.status as SalesDeliveryStatus } : {}),
-          },
-          include: {
-            customer: { select: { id: true, code: true, name: true } },
-            salesOrder: { select: { id: true, orderNumber: true } },
-            warehouse: { select: { id: true, code: true, name: true } },
-            items: {
-              include: {
-                product: { select: { id: true, sku: true, name: true } },
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.salesDelivery.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              customer: { select: { id: true, code: true, name: true } },
+              salesOrder: { select: { id: true, orderNumber: true } },
+              warehouse: { select: { id: true, code: true, name: true } },
+              items: {
+                include: {
+                  product: { select: { id: true, sku: true, name: true } },
+                },
               },
             },
-          },
-          orderBy: { createdAt: 'desc' },
-        }),
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          }),
+          tx.salesDelivery.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 
@@ -513,20 +527,30 @@ export class SalesFulfillmentService {
       query.companyId,
       query.branchId,
     );
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.SalesReturnWhereInput = { tenantId, ...locationFilter };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null, branchId: query.branchId ?? null },
-      (tx) =>
-        tx.salesReturn.findMany({
-          where: { tenantId, ...locationFilter },
-          include: {
-            customer: { select: { id: true, code: true, name: true } },
-            salesOrder: { select: { id: true, orderNumber: true } },
-            warehouse: { select: { id: true, code: true, name: true } },
-            items: { include: { product: { select: { id: true, sku: true, name: true } } } },
-          },
-          orderBy: { returnDate: 'desc' },
-        }),
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.salesReturn.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              customer: { select: { id: true, code: true, name: true } },
+              salesOrder: { select: { id: true, orderNumber: true } },
+              warehouse: { select: { id: true, code: true, name: true } },
+              items: { include: { product: { select: { id: true, sku: true, name: true } } } },
+            },
+            orderBy: [{ returnDate: 'desc' }, { id: 'desc' }],
+          }),
+          tx.salesReturn.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 

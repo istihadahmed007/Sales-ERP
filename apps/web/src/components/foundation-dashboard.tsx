@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Bot,
@@ -32,6 +32,12 @@ import {
   SystemInfoPayload,
   TenantRecord,
 } from '@/lib/api-client';
+import { apiRequest } from '@/lib/crm-client';
+import {
+  configureSessionBridge,
+  type ActiveWebSession,
+  WebSessionManager,
+} from '@/lib/web-session';
 import { AccountingWorkspace } from '@/components/accounting/accounting-workspace';
 import { AiWorkspace } from '@/components/ai/ai-workspace';
 import { CrmWorkspace } from '@/components/crm/crm-workspace';
@@ -58,6 +64,9 @@ export function FoundationDashboard({
   const [systemInfo, setSystemInfo] = useState<SystemInfoPayload | null>(initialSystemInfo);
   const [apiReachable, setApiReachable] = useState<boolean>(initialReachable);
   const [refreshing, setRefreshing] = useState(false);
+  const [restoringSession, setRestoringSession] = useState(true);
+  const [workspaceLoadError, setWorkspaceLoadError] = useState<string | null>(null);
+  const sessionManagerRef = useRef<WebSessionManager | null>(null);
 
   const [authMode, setAuthMode] = useState<'login' | 'register' | 'verify'>('login');
   const [email, setEmail] = useState('');
@@ -85,22 +94,90 @@ export function FoundationDashboard({
 
   const apiRoot = getPublicApiRootUrl();
 
-  async function loadAuthenticatedWorkspace(accessToken: string) {
-    const headers = { Authorization: `Bearer ${accessToken}` };
-    const [tenantsRes, modulesRes, sessionsRes] = await Promise.all([
-      fetch(`${apiRoot}/api/v1/tenants?limit=10`, { headers }),
-      fetch(`${apiRoot}/api/v1/business-modules`, { headers }),
-      fetch(`${apiRoot}/api/v1/me/sessions`, { headers }),
+  const loadAuthenticatedWorkspace = useCallback(async (accessToken: string) => {
+    setWorkspaceLoadError(null);
+    const [tenantsResult, modulesResult, sessionsResult] = await Promise.allSettled([
+      apiRequest<TenantRecord[]>(accessToken, '/tenants?limit=10'),
+      apiRequest<BusinessModuleRecord[]>(accessToken, '/business-modules'),
+      apiRequest<DeviceSessionRecord[]>(accessToken, '/me/sessions'),
     ]);
 
-    const tenantsJson = await tenantsRes.json();
-    const modulesJson = await modulesRes.json();
-    const sessionsJson = await sessionsRes.json();
+    const errors: string[] = [];
+    if (tenantsResult.status === 'fulfilled') {
+      setTenants(tenantsResult.value);
+    } else {
+      setTenants([]);
+      errors.push(
+        tenantsResult.reason instanceof Error
+          ? `Tenants: ${tenantsResult.reason.message}`
+          : 'Tenants failed to load',
+      );
+    }
+    if (modulesResult.status === 'fulfilled') {
+      setModules(modulesResult.value);
+    } else {
+      setModules([]);
+      errors.push(
+        modulesResult.reason instanceof Error
+          ? `Modules: ${modulesResult.reason.message}`
+          : 'Modules failed to load',
+      );
+    }
+    if (sessionsResult.status === 'fulfilled') {
+      setDevices(sessionsResult.value);
+    } else {
+      setDevices([]);
+      errors.push(
+        sessionsResult.reason instanceof Error
+          ? `Sessions: ${sessionsResult.reason.message}`
+          : 'Sessions failed to load',
+      );
+    }
+    if (errors.length > 0) {
+      setWorkspaceLoadError(errors.join(' | '));
+    }
+  }, []);
 
-    if (tenantsRes.ok && tenantsJson.success) setTenants(tenantsJson.data);
-    if (modulesRes.ok && modulesJson.success) setModules(modulesJson.data);
-    if (sessionsRes.ok && sessionsJson.success) setDevices(sessionsJson.data);
-  }
+  useEffect(() => {
+    const manager = new WebSessionManager({
+      onSessionChanged: (nextSession: ActiveWebSession | null, notice?: string) => {
+        setSession(nextSession);
+        if (!nextSession) {
+          setTenants([]);
+          setModules([]);
+          setDevices([]);
+          setWorkspaceLoadError(null);
+        }
+        if (notice) {
+          setFeedback({ kind: 'err', text: notice });
+        }
+      },
+    });
+    sessionManagerRef.current = manager;
+    configureSessionBridge(manager);
+
+    let cancelled = false;
+    void manager
+      .restoreSession()
+      .then(async (restored) => {
+        if (cancelled) return;
+        if (restored) {
+          await loadAuthenticatedWorkspace(restored.accessToken);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setRestoringSession(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      configureSessionBridge(null);
+      manager.dispose();
+      sessionManagerRef.current = null;
+    };
+  }, [loadAuthenticatedWorkspace]);
 
   async function handleRefresh() {
     setRefreshing(true);
@@ -175,23 +252,21 @@ export function FoundationDashboard({
         return;
       }
 
-      const res = await fetch(`${apiRoot}/api/v1/auth/login`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(parsed.data),
+      const manager = sessionManagerRef.current ?? new WebSessionManager();
+      const loginResult = await manager.login({
+        email: parsed.data.email,
+        password: parsed.data.password,
+        deviceType: 'WEB',
       });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        setFeedback({ kind: 'err', text: json?.error?.message || 'Authentication failed' });
+      if (!loginResult.ok) {
+        setFeedback({ kind: 'err', text: loginResult.message });
         return;
       }
 
-      const authData = json.data as AuthSessionResponse;
-      setSession(authData);
+      setSession(loginResult.session);
       setPassword('');
-      setFeedback({ kind: 'ok', text: `Signed in as ${authData.user.email}` });
-      await loadAuthenticatedWorkspace(authData.accessToken);
+      setFeedback({ kind: 'ok', text: `Signed in as ${loginResult.session.user.email}` });
+      await loadAuthenticatedWorkspace(loginResult.session.accessToken);
     } catch {
       setFeedback({ kind: 'err', text: 'API is unreachable.' });
     } finally {
@@ -201,15 +276,20 @@ export function FoundationDashboard({
 
   async function handleLogout() {
     if (!session) return;
-    await fetch(`${apiRoot}/api/v1/auth/logout`, {
-      method: 'POST',
-      credentials: 'include',
-      headers: { Authorization: `Bearer ${session.accessToken}` },
-    }).catch(() => {});
-    setSession(null);
-    setTenants([]);
-    setModules([]);
-    setDevices([]);
+    if (sessionManagerRef.current) {
+      await sessionManagerRef.current.logout();
+    } else {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { Authorization: `Bearer ${session.accessToken}` },
+      }).catch(() => {});
+      setSession(null);
+      setTenants([]);
+      setModules([]);
+      setDevices([]);
+      setWorkspaceLoadError(null);
+    }
     setFeedback({ kind: 'ok', text: 'Session revoked and signed out.' });
   }
 
@@ -238,23 +318,21 @@ export function FoundationDashboard({
 
     setSubmitting(true);
     try {
-      const res = await fetch(`${apiRoot}/api/v1/tenants`, {
+      const created = await apiRequest<TenantRecord>(session.accessToken, '/tenants', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.accessToken}`,
-        },
         body: JSON.stringify(parsed.data),
       });
-      const json = await res.json();
-      if (!res.ok || !json.success) {
-        setFeedback({ kind: 'err', text: json?.error?.message || 'Failed to create tenant' });
-        return;
-      }
       setTenantName('');
       setTenantSlug('');
-      setFeedback({ kind: 'ok', text: `Provisioned tenant "${json.data.name}" as Owner` });
-      await loadAuthenticatedWorkspace(session.accessToken);
+      setFeedback({ kind: 'ok', text: `Provisioned tenant "${created.name}" as Owner` });
+      await loadAuthenticatedWorkspace(
+        sessionManagerRef.current?.getAccessToken() ?? session.accessToken,
+      );
+    } catch (err) {
+      setFeedback({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Failed to create tenant',
+      });
     } finally {
       setSubmitting(false);
     }
@@ -318,7 +396,7 @@ export function FoundationDashboard({
             </span>
           </div>
           <p className="mt-2 font-mono text-xs text-slate-500">
-            {systemInfo ? `v${systemInfo.version} · API v${systemInfo.apiVersion}` : apiRoot}
+            {systemInfo ? `v${systemInfo.version} · API v${systemInfo.apiVersion}` : apiRoot || '/api/v1'}
           </p>
         </div>
 
@@ -369,7 +447,24 @@ export function FoundationDashboard({
         </div>
       )}
 
-      {!session ? (
+      {workspaceLoadError && session && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          <span>Unable to load some workspace data: {workspaceLoadError}</span>
+          <button
+            type="button"
+            onClick={() => void loadAuthenticatedWorkspace(session.accessToken)}
+            className="rounded border border-amber-400 bg-white px-3 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {restoringSession ? (
+        <section className="mx-auto max-w-lg rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-600">
+          Restoring your authenticated session...
+        </section>
+      ) : !session ? (
         <section className="mx-auto max-w-lg rounded-xl border border-slate-200 bg-white p-6">
           <div className="flex items-center justify-between">
             <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900">

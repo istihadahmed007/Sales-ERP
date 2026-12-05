@@ -35,7 +35,7 @@ export interface AuthSessionResponse {
   };
   sessionId: string;
   accessToken: string;
-  refreshToken: string;
+  refreshToken?: string;
   expiresInSeconds: number;
   refreshExpiresAt: string;
 }
@@ -79,7 +79,15 @@ export interface DeviceSessionRecord {
 }
 
 export function getPublicApiBaseUrl(): string {
-  return process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api/v1';
+  if (process.env.NEXT_PUBLIC_API_URL) {
+    return process.env.NEXT_PUBLIC_API_URL.replace(/\/+$/, '');
+  }
+
+  if (process.env.NEXT_PUBLIC_API_SAME_ORIGIN === 'true' || process.env.VERCEL) {
+    return `/${API_CONSTANTS.GLOBAL_PREFIX}/v1`;
+  }
+
+  return `http://localhost:4000/${API_CONSTANTS.GLOBAL_PREFIX}/v1`;
 }
 
 export function getPublicApiRootUrl(): string {
@@ -88,7 +96,18 @@ export function getPublicApiRootUrl(): string {
 }
 
 export function getServerApiRootUrl(): string {
-  return process.env.API_INTERNAL_URL || getPublicApiRootUrl();
+  const candidate =
+    process.env.API_URL ||
+    process.env.API_INTERNAL_URL ||
+    getPublicApiRootUrl() ||
+    'http://localhost:4000';
+  return candidate.replace(/\/+$/, '');
+}
+
+export function buildServerApiUrl(path: string): string {
+  const base = `${getServerApiRootUrl()}/`;
+  const relativePath = path.replace(/^\/+/, '');
+  return new URL(relativePath, base).toString();
 }
 
 export async function fetchPublicPlatformStatus(): Promise<{
@@ -96,12 +115,24 @@ export async function fetchPublicPlatformStatus(): Promise<{
   systemInfo: SystemInfoPayload | null;
   apiReachable: boolean;
 }> {
-  const rootUrl = typeof window === 'undefined' ? getServerApiRootUrl() : getPublicApiRootUrl();
+  const isServer = typeof window === 'undefined';
+  const healthUrl = isServer
+    ? buildServerApiUrl(`/${API_CONSTANTS.GLOBAL_PREFIX}/health`)
+    : `${getPublicApiRootUrl()}/${API_CONSTANTS.GLOBAL_PREFIX}/health`;
+  const systemInfoUrl = isServer
+    ? buildServerApiUrl(`/${API_CONSTANTS.GLOBAL_PREFIX}/v1/system/info`)
+    : `${getPublicApiRootUrl()}/${API_CONSTANTS.GLOBAL_PREFIX}/v1/system/info`;
 
   try {
     const [healthRes, infoRes] = await Promise.all([
-      fetch(`${rootUrl}/${API_CONSTANTS.GLOBAL_PREFIX}/health`, { cache: 'no-store' }),
-      fetch(`${rootUrl}/${API_CONSTANTS.GLOBAL_PREFIX}/v1/system/info`, { cache: 'no-store' }),
+      fetch(healthUrl, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(4000),
+      }),
+      fetch(systemInfoUrl, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(4000),
+      }),
     ]);
 
     const health = (await healthRes.json()) as ApiHealthReport;

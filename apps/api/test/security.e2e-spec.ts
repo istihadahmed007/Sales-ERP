@@ -712,5 +712,40 @@ describe('Authentication, Multi-Tenant Authorization & Security (e2e)', () => {
     expect(actions).toContain('INVITATION_CREATED:SUCCESS');
     expect(actions).toContain('INVITATION_ACCEPTED:SUCCESS');
     expect(actions.some((entry: string) => entry.endsWith(':DENIED'))).toBe(true);
+
+    // --- 5. OPERATIONAL SYSTEM ENDPOINT AUTHORIZATION (/system/*) ---
+    await request(server)
+      .get('/api/v1/system/queues')
+      .set('Authorization', `Bearer ${ownerA.accessToken}`)
+      .expect(403);
+    await request(server)
+      .get('/api/v1/system/monitoring')
+      .set('Authorization', `Bearer ${ownerA.accessToken}`)
+      .expect(403);
+    await request(server)
+      .post('/api/v1/system/jobs/ping')
+      .set('Authorization', `Bearer ${ownerA.accessToken}`)
+      .send({ message: 'unauthorized ping' })
+      .expect(403);
+
+    await registerAndVerifyUser('platform-ops@erp.example', 'OpsStrong#2026', 'Ops', 'Admin');
+    const opsUser = await loginUser('platform-ops@erp.example', 'OpsStrong#2026');
+    const opsDbUser = prisma.state.users.find((u) => u.id === opsUser.user.id);
+    if (!opsDbUser) throw new Error('Expected ops user in memory DB');
+    opsDbUser.isPlatformOperator = true;
+
+    await request(server)
+      .get('/api/v1/system/queues')
+      .set('Authorization', `Bearer ${opsUser.accessToken}`)
+      .expect(200);
+    await request(server)
+      .get('/api/v1/system/monitoring')
+      .set('Authorization', `Bearer ${opsUser.accessToken}`)
+      .expect(200);
+    await request(server)
+      .post('/api/v1/system/jobs/ping')
+      .set('Authorization', `Bearer ${opsUser.accessToken}`)
+      .send({ message: 'authorized operator ping' })
+      .expect(201);
   });
 });

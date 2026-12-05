@@ -11,6 +11,7 @@ import {
   CashierSessionStatus,
   NotificationCategory,
   PaymentType,
+  Prisma,
   RetailPaymentMethod,
   StockMovementType,
 } from '@prisma/client';
@@ -18,6 +19,10 @@ import { BUSINESS_MODULE_KEYS, DOMAIN_EVENT_NAMES, PERMISSION_KEYS } from '@sale
 import { AuthenticatedUser } from '../../../common/decorators/current-user.decorator';
 import { ResolvedAuthorizationScope } from '../../../common/decorators/tenant-context.decorator';
 import { assertCompanyModuleActiveInTx } from '../../../common/guards/module-entitlement.guard';
+import {
+  buildPaginatedResponse,
+  resolvePaginationParams,
+} from '../../../common/utils/pagination';
 import {
   assertCompanyAndBranchBelongToTenant,
   assertRecordScopeAccess,
@@ -493,20 +498,30 @@ export class RetailPosService {
       query.companyId,
       query.branchId,
     );
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.PosSaleWhereInput = { tenantId, ...locationFilter };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null, branchId: query.branchId ?? null },
-      (tx) =>
-        tx.posSale.findMany({
-          where: { tenantId, ...locationFilter },
-          include: {
-            customer: { select: { id: true, code: true, name: true } },
-            session: { select: { id: true, sessionNumber: true } },
-            promotion: { select: { id: true, code: true, name: true } },
-            items: { orderBy: { lineNumber: 'asc' } },
-          },
-          orderBy: { soldAt: 'desc' },
-        }),
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.posSale.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              customer: { select: { id: true, code: true, name: true } },
+              session: { select: { id: true, sessionNumber: true } },
+              promotion: { select: { id: true, code: true, name: true } },
+              items: { orderBy: { lineNumber: 'asc' } },
+            },
+            orderBy: [{ soldAt: 'desc' }, { id: 'desc' }],
+          }),
+          tx.posSale.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 

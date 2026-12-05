@@ -15,6 +15,7 @@ import {
   NotificationCategory,
   OnlineOrderStatus,
   PaymentType,
+  Prisma,
   ProductItemType,
   RetailPaymentMethod,
   RetailReturnSourceType,
@@ -26,6 +27,10 @@ import { BUSINESS_MODULE_KEYS, DOMAIN_EVENT_NAMES, PERMISSION_KEYS } from '@sale
 import { AuthenticatedUser } from '../../../common/decorators/current-user.decorator';
 import { ResolvedAuthorizationScope } from '../../../common/decorators/tenant-context.decorator';
 import { assertCompanyModuleActiveInTx } from '../../../common/guards/module-entitlement.guard';
+import {
+  buildPaginatedResponse,
+  resolvePaginationParams,
+} from '../../../common/utils/pagination';
 import {
   assertCompanyAndBranchBelongToTenant,
   assertRecordScopeAccess,
@@ -86,25 +91,35 @@ export class RetailOrdersService {
       query.companyId,
       query.branchId,
     );
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.OnlineOrderWhereInput = {
+      tenantId,
+      ...locationFilter,
+      ...(query.status ? { status: query.status as OnlineOrderStatus } : {}),
+    };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null, branchId: query.branchId ?? null },
-      (tx) =>
-        tx.onlineOrder.findMany({
-          where: {
-            tenantId,
-            ...locationFilter,
-            ...(query.status ? { status: query.status as OnlineOrderStatus } : {}),
-          },
-          include: {
-            customer: { select: { id: true, code: true, name: true, email: true, phone: true } },
-            warehouse: { select: { id: true, code: true, name: true } },
-            assignedDriver: { select: { id: true, displayName: true, email: true } },
-            promotion: { select: { id: true, code: true, name: true } },
-            items: { orderBy: { lineNumber: 'asc' } },
-          },
-          orderBy: { placedAt: 'desc' },
-        }),
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.onlineOrder.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              customer: { select: { id: true, code: true, name: true, email: true, phone: true } },
+              warehouse: { select: { id: true, code: true, name: true } },
+              assignedDriver: { select: { id: true, displayName: true, email: true } },
+              promotion: { select: { id: true, code: true, name: true } },
+              items: { orderBy: { lineNumber: 'asc' } },
+            },
+            orderBy: [{ placedAt: 'desc' }, { id: 'desc' }],
+          }),
+          tx.onlineOrder.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 
@@ -739,19 +754,29 @@ export class RetailOrdersService {
       query.companyId,
       query.branchId,
     );
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.RetailReturnWhereInput = { tenantId, ...locationFilter };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null, branchId: query.branchId ?? null },
-      (tx) =>
-        tx.retailReturn.findMany({
-          where: { tenantId, ...locationFilter },
-          include: {
-            customer: { select: { id: true, code: true, name: true } },
-            warehouse: { select: { id: true, code: true, name: true } },
-            items: { orderBy: { lineNumber: 'asc' }, include: { product: { select: { id: true, sku: true, name: true } } } },
-          },
-          orderBy: { returnedAt: 'desc' },
-        }),
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.retailReturn.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              customer: { select: { id: true, code: true, name: true } },
+              warehouse: { select: { id: true, code: true, name: true } },
+              items: { orderBy: { lineNumber: 'asc' }, include: { product: { select: { id: true, sku: true, name: true } } } },
+            },
+            orderBy: [{ returnedAt: 'desc' }, { id: 'desc' }],
+          }),
+          tx.retailReturn.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 

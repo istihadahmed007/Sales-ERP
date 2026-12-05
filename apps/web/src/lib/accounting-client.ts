@@ -6,6 +6,11 @@ import {
   TenantMemberRecord,
   TenantModuleInstallRecord,
 } from './crm-client';
+import {
+  evaluateTenantModuleEntitlement,
+  ResourceCollector,
+  type ResourceLoadFailure,
+} from './resource-loader';
 import { DomainEventRecord, TaxRateRecord } from './operations-client';
 
 export function formatMoney(value: string | number | null | undefined, currency = 'USD'): string {
@@ -325,6 +330,9 @@ export interface AccountingWorkspaceSnapshot {
   taxRates: TaxRateRecord[];
   tenantModules: TenantModuleInstallRecord[];
   accountingEnabled: boolean;
+  moduleCheckKnown: boolean;
+  moduleError: ResourceLoadFailure | null;
+  resourceErrors: ResourceLoadFailure[];
   accounts: GlAccountRecord[];
   exchangeRates: ExchangeRateRecord[];
   fiscalPeriods: FiscalPeriodRecord[];
@@ -352,34 +360,44 @@ export async function fetchAccountingWorkspaceSnapshot(
   tenantId: string,
   companyId: string,
 ): Promise<AccountingWorkspaceSnapshot> {
-  const [companies, tenantModules, members] = await Promise.all([
+  const collector = new ResourceCollector();
+  const [companies, tenantModulesOutcome, members] = await Promise.all([
     apiRequest<CompanyRecord[]>(accessToken, `/tenants/${tenantId}/companies?limit=100`),
-    apiRequest<TenantModuleInstallRecord[]>(
-      accessToken,
-      `/business-modules/tenants/${tenantId}`,
-    ).catch(() => []),
-    apiRequest<TenantMemberRecord[]>(accessToken, `/tenants/${tenantId}/members`).catch(() => []),
+    collector.settle(
+      'tenantModules',
+      'Business Modules',
+      apiRequest<TenantModuleInstallRecord[]>(accessToken, `/business-modules/tenants/${tenantId}`),
+      [],
+    ),
+    collector.load(
+      'members',
+      'Tenant Members',
+      apiRequest<TenantMemberRecord[]>(accessToken, `/tenants/${tenantId}/members`),
+      [],
+    ),
   ]);
 
+  const tenantModules = tenantModulesOutcome.data;
   const effectiveCompanyId = companyId || companies[0]?.id || '';
   const cq = effectiveCompanyId ? `companyId=${effectiveCompanyId}` : '';
   const appendCompany = (base: string) =>
     cq ? `${base}${base.includes('?') ? '&' : '?'}${cq}` : base;
 
   const branches = effectiveCompanyId
-    ? await apiRequest<BranchRecord[]>(
-        accessToken,
-        `/tenants/${tenantId}/companies/${effectiveCompanyId}/branches?limit=100`,
-      ).catch(() => [])
+    ? await collector.load(
+        'branches',
+        'Branches',
+        apiRequest<BranchRecord[]>(
+          accessToken,
+          `/tenants/${tenantId}/companies/${effectiveCompanyId}/branches?limit=100`,
+        ),
+        [],
+      )
     : [];
 
-  const acctInstall = tenantModules.find((m) => m.module.key === 'ACCOUNTING');
-  const accountingEnabled =
-    tenantModules.length === 0
-      ? true
-      : acctInstall?.status === 'ENABLED' || acctInstall?.status === 'TRIAL';
+  const entitlement = evaluateTenantModuleEntitlement('ACCOUNTING', tenantModulesOutcome);
 
-  if (!accountingEnabled) {
+  if (!entitlement.enabled) {
     return {
       companies,
       branches,
@@ -388,6 +406,9 @@ export async function fetchAccountingWorkspaceSnapshot(
       taxRates: [],
       tenantModules,
       accountingEnabled: false,
+      moduleCheckKnown: entitlement.known,
+      moduleError: entitlement.error,
+      resourceErrors: collector.getErrors(),
       accounts: [],
       exchangeRates: [],
       fiscalPeriods: [],
@@ -435,28 +456,28 @@ export async function fetchAccountingWorkspaceSnapshot(
     auditLogs,
     domainEvents,
   ] = await Promise.all([
-    apiRequest<CrmParty[]>(accessToken, appendCompany(`/tenants/${tenantId}/crm/parties?limit=100`)).catch(() => []),
-    apiRequest<TaxRateRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/catalog/tax-rates`)).catch(() => []),
-    apiRequest<GlAccountRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/accounts`)).catch(() => []),
-    apiRequest<ExchangeRateRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/exchange-rates`)).catch(() => []),
-    apiRequest<FiscalPeriodRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/fiscal-periods`)).catch(() => []),
-    apiRequest<PostingRuleRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/posting-rules`)).catch(() => []),
-    apiRequest<JournalEntryRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/journals?limit=50`)).catch(() => []),
-    apiRequest<ArInvoiceRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/ar-invoices`)).catch(() => []),
-    apiRequest<ApBillRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/ap-bills`)).catch(() => []),
-    apiRequest<BankAccountRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/bank-accounts`)).catch(() => []),
-    apiRequest<PaymentRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/payments`)).catch(() => []),
-    apiRequest<ExpenseRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/expenses`)).catch(() => []),
-    apiRequest<CommissionRecordItem[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/commissions`)).catch(() => []),
-    apiRequest<BankStatementRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/bank-statements`)).catch(() => []),
-    apiRequest<TrialBalanceReport>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/reports/trial-balance`)).catch(() => null),
-    apiRequest<ProfitAndLossReport>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/reports/profit-and-loss`)).catch(() => null),
-    apiRequest<BalanceSheetReport>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/reports/balance-sheet`)).catch(() => null),
-    apiRequest<CashFlowReport>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/reports/cash-flow`)).catch(() => null),
-    apiRequest<GeneralLedgerRow[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/reports/general-ledger`)).catch(() => []),
-    apiRequest<AgingReport>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/reports/aging`)).catch(() => null),
-    apiRequest<FinancialAuditLogRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/audit-logs?limit=40`)).catch(() => []),
-    apiRequest<DomainEventRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/domain-events?limit=40`)).catch(() => []),
+    collector.load('parties', 'Customers & Parties', apiRequest<CrmParty[]>(accessToken, appendCompany(`/tenants/${tenantId}/crm/parties?limit=100`)), []),
+    collector.load('taxRates', 'Tax Rates', apiRequest<TaxRateRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/catalog/tax-rates`)), []),
+    collector.load('accounts', 'Chart of Accounts', apiRequest<GlAccountRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/accounts`)), []),
+    collector.load('exchangeRates', 'Exchange Rates', apiRequest<ExchangeRateRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/exchange-rates`)), []),
+    collector.load('fiscalPeriods', 'Fiscal Periods', apiRequest<FiscalPeriodRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/fiscal-periods`)), []),
+    collector.load('postingRules', 'Posting Rules', apiRequest<PostingRuleRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/posting-rules`)), []),
+    collector.load('journals', 'Journal Entries', apiRequest<JournalEntryRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/journals?limit=50`)), []),
+    collector.load('arInvoices', 'AR Invoices', apiRequest<ArInvoiceRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/ar-invoices`)), []),
+    collector.load('apBills', 'AP Bills', apiRequest<ApBillRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/ap-bills`)), []),
+    collector.load('bankAccounts', 'Bank Accounts', apiRequest<BankAccountRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/bank-accounts`)), []),
+    collector.load('payments', 'Accounting Payments', apiRequest<PaymentRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/payments`)), []),
+    collector.load('expenses', 'Expenses', apiRequest<ExpenseRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/expenses`)), []),
+    collector.load('commissions', 'Commissions', apiRequest<CommissionRecordItem[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/commissions`)), []),
+    collector.load('bankStatements', 'Bank Statements', apiRequest<BankStatementRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/bank-statements`)), []),
+    collector.load('trialBalance', 'Trial Balance Report', apiRequest<TrialBalanceReport>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/reports/trial-balance`)), null),
+    collector.load('profitAndLoss', 'Profit & Loss Report', apiRequest<ProfitAndLossReport>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/reports/profit-and-loss`)), null),
+    collector.load('balanceSheet', 'Balance Sheet Report', apiRequest<BalanceSheetReport>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/reports/balance-sheet`)), null),
+    collector.load('cashFlow', 'Cash Flow Report', apiRequest<CashFlowReport>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/reports/cash-flow`)), null),
+    collector.load('generalLedger', 'General Ledger Report', apiRequest<GeneralLedgerRow[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/reports/general-ledger`)), []),
+    collector.load('aging', 'AR/AP Aging Report', apiRequest<AgingReport>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/reports/aging`)), null),
+    collector.load('auditLogs', 'Financial Audit Logs', apiRequest<FinancialAuditLogRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/accounting/audit-logs?limit=40`)), []),
+    collector.load('domainEvents', 'Domain Events', apiRequest<DomainEventRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/domain-events?limit=40`)), []),
   ]);
 
   return {
@@ -467,6 +488,9 @@ export async function fetchAccountingWorkspaceSnapshot(
     taxRates,
     tenantModules,
     accountingEnabled: true,
+    moduleCheckKnown: true,
+    moduleError: null,
+    resourceErrors: collector.getErrors(),
     accounts,
     exchangeRates,
     fiscalPeriods,

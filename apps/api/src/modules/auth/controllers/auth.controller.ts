@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   HttpCode,
   HttpStatus,
@@ -161,6 +162,9 @@ export class AuthController {
     if (!rawToken) {
       throw new BadRequestException('Refresh token must be provided in body or cookie');
     }
+    if (!dto.refreshToken && cookieToken) {
+      this.assertAllowedBrowserOrigin(req);
+    }
     const authResult = await this.authService.refresh(rawToken, this.extractClientMeta(req));
     this.attachRefreshCookie(res, authResult);
     return authResult;
@@ -183,6 +187,17 @@ export class AuthController {
       ...(this.appConfig.cookieDomain ? { domain: this.appConfig.cookieDomain } : {}),
     });
     return this.authService.logout(user.userId, user.sessionId, this.extractClientMeta(req));
+  }
+
+  private assertAllowedBrowserOrigin(req: RequestWithContext): void {
+    const originHeader = req.headers.origin;
+    if (!originHeader || typeof originHeader !== 'string') {
+      return;
+    }
+    const allowedOrigins = this.appConfig.corsOrigins;
+    if (allowedOrigins.length > 0 && !allowedOrigins.includes(originHeader)) {
+      throw new ForbiddenException('Cross-origin cookie authentication request rejected');
+    }
   }
 
   private extractClientMeta(req: RequestWithContext): RequestClientMeta {

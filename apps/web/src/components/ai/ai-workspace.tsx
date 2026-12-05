@@ -17,6 +17,16 @@ import {
 import { TenantRecord } from '@/lib/api-client';
 import { CompanyRecord } from '@/lib/crm-client';
 import {
+  ModuleVerificationFailedCard,
+  WorkspaceErrorBanner,
+} from '@/components/workspace-error-banner';
+import {
+  classifyResourceError,
+  evaluateTenantModuleEntitlement,
+  ResourceCollector,
+  type ResourceLoadFailure,
+} from '@/lib/resource-loader';
+import {
   activateAiPromptVersion,
   activateTenantAiModule,
   AiAskResponse,
@@ -73,6 +83,10 @@ export function AiWorkspace({
   const [companies, setCompanies] = useState<CompanyRecord[]>([]);
   const [selectedCompanyId, setSelectedCompanyId] = useState('');
   const [aiModuleEnabled, setAiModuleEnabled] = useState(false);
+  const [moduleCheckKnown, setModuleCheckKnown] = useState(false);
+  const [moduleError, setModuleError] = useState<ResourceLoadFailure | null>(null);
+  const [resourceErrors, setResourceErrors] = useState<ResourceLoadFailure[]>([]);
+  const [loadError, setLoadError] = useState<ResourceLoadFailure | null>(null);
   const [subTab, setSubTab] = useState<AiSubTab>('copilot');
   const [busy, setBusy] = useState(false);
 
@@ -115,10 +129,17 @@ export function AiWorkspace({
 
   const loadWorkspaceData = useCallback(async () => {
     if (!activeTenantId) return;
+    setLoadError(null);
+    const collector = new ResourceCollector();
     try {
-      const [compList, modList] = await Promise.all([
+      const [compList, modOutcome] = await Promise.all([
         fetchCompaniesForAi(accessToken, activeTenantId),
-        fetchTenantModulesForAi(accessToken, activeTenantId),
+        collector.settle(
+          'tenantModules',
+          'Business Modules',
+          fetchTenantModulesForAi(accessToken, activeTenantId),
+          [],
+        ),
       ]);
       setCompanies(compList);
 
@@ -128,31 +149,41 @@ export function AiWorkspace({
         setSelectedCompanyId(effectiveCompanyId);
       }
 
-      const aiMod = modList.find((m) => m.module.key === 'AI_COPILOT');
-      const isEnabled =
-        aiMod?.status === 'ENABLED' || aiMod?.status === 'TRIAL';
-      setAiModuleEnabled(Boolean(isEnabled));
+      const entitlement = evaluateTenantModuleEntitlement('AI_COPILOT', modOutcome);
+      setModuleCheckKnown(entitlement.known);
+      setModuleError(entitlement.error);
+      setAiModuleEnabled(entitlement.enabled);
 
-      if (!isEnabled) {
+      if (!entitlement.enabled) {
         setTools([]);
         setProposals([]);
         setPrompts([]);
         setInteractions([]);
         setPolicyState(null);
         setMonitoring(null);
+        setResourceErrors(collector.getErrors());
         return;
       }
 
       const [toolList, propList, promptList, interList] = await Promise.all([
-        listApprovedAiTools(accessToken, activeTenantId).catch(() => []),
-        listAiProposals(accessToken, activeTenantId, effectiveCompanyId || undefined).catch(
-          () => [],
+        collector.load('tools', 'Approved AI Tools', listApprovedAiTools(accessToken, activeTenantId), []),
+        collector.load(
+          'proposals',
+          'AI Action Proposals',
+          listAiProposals(accessToken, activeTenantId, effectiveCompanyId || undefined),
+          [],
         ),
-        listAiPrompts(accessToken, activeTenantId, effectiveCompanyId || undefined).catch(
-          () => [],
+        collector.load(
+          'prompts',
+          'Prompt Versions',
+          listAiPrompts(accessToken, activeTenantId, effectiveCompanyId || undefined),
+          [],
         ),
-        listAiInteractions(accessToken, activeTenantId, effectiveCompanyId || undefined).catch(
-          () => [],
+        collector.load(
+          'interactions',
+          'AI Interaction History',
+          listAiInteractions(accessToken, activeTenantId, effectiveCompanyId || undefined),
+          [],
         ),
       ]);
 
@@ -163,8 +194,18 @@ export function AiWorkspace({
 
       if (effectiveCompanyId) {
         const [pol, mon] = await Promise.all([
-          getAiUsagePolicy(accessToken, activeTenantId, effectiveCompanyId).catch(() => null),
-          getAiMonitoring(accessToken, activeTenantId, effectiveCompanyId).catch(() => null),
+          collector.load(
+            'usagePolicy',
+            'AI Usage Policy',
+            getAiUsagePolicy(accessToken, activeTenantId, effectiveCompanyId),
+            null,
+          ),
+          collector.load(
+            'monitoring',
+            'AI Monitoring Summary',
+            getAiMonitoring(accessToken, activeTenantId, effectiveCompanyId),
+            null,
+          ),
         ]);
         if (pol) {
           setPolicyState(pol);
@@ -178,11 +219,11 @@ export function AiWorkspace({
         }
         setMonitoring(mon);
       }
+      setResourceErrors(collector.getErrors());
     } catch (err) {
-      onNotify(
-        err instanceof Error ? err.message : 'Failed to load AI Copilot workspace',
-        'err',
-      );
+      const failure = classifyResourceError('aiWorkspace', 'AI Copilot Workspace', err);
+      setLoadError(failure);
+      onNotify(failure.message, 'err');
     }
   }, [accessToken, activeTenantId, onNotify, selectedCompanyId]);
 
@@ -392,7 +433,42 @@ export function AiWorkspace({
           </div>
         </div>
 
-        {!aiModuleEnabled ? (
+        {loadError && (
+          <div className="mt-4">
+            <WorkspaceErrorBanner
+              title="Unable to load AI Copilot workspace"
+              errors={[loadError]}
+              onRetry={loadWorkspaceData}
+              retrying={busy}
+            />
+          </div>
+        )}
+
+        {!loadError && resourceErrors.length > 0 && (
+          <div className="mt-4">
+            <WorkspaceErrorBanner
+              title="Some AI governance or telemetry datasets failed to load"
+              errors={resourceErrors}
+              onRetry={loadWorkspaceData}
+              retrying={busy}
+            />
+          </div>
+        )}
+
+        {loadError ? null : !moduleCheckKnown && moduleError ? (
+          <div className="mt-4">
+            <ModuleVerificationFailedCard
+              moduleName="AI Copilot & Business Intelligence"
+              error={moduleError}
+              onRetry={loadWorkspaceData}
+              retrying={busy}
+            />
+          </div>
+        ) : !moduleCheckKnown ? (
+          <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
+            Checking AI Copilot module entitlement...
+          </div>
+        ) : !aiModuleEnabled ? (
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4">
             <p className="text-sm text-amber-900">
               The <strong>AI_COPILOT</strong> module is not yet active for this tenant.

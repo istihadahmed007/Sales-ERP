@@ -13,13 +13,27 @@
   - **Refresh Reuse Detection**: Presenting a rotated or mismatched refresh token immediately revokes the entire session family (`REFRESH_TOKEN_REUSE_DETECTED`) and records an `audit_logs` alert.
   - **Global Revocation**: Changing or resetting a password increments `users.token_version` and revokes sessions immediately.
 
-## Multi-Tenant Scoped Authorization
+## Web BFF Session Persistence & CSRF Protection
 
-- **Default-Deny Guards**: Global `ThrottlerGuard` → `JwtAuthGuard` → `PermissionsGuard`. Only explicit `@Public()` routes bypass authentication.
+- **HttpOnly Cookie Persistence (`apps/web/src/app/api/auth/*`, `apps/web/src/lib/bff-auth.ts`)**:
+  - Web sign-in (`POST /api/auth/login`), reload restoration/rotation (`POST /api/auth/refresh`), and revocation (`POST /api/auth/logout`) run through Next.js same-origin Route Handlers.
+  - Long-lived `refreshToken` is stripped from browser JSON responses and stored strictly in an `HttpOnly`, `SameSite=Lax` (and `Secure` in HTTPS/production) cookie (`sf_web_refresh`), never in `localStorage`.
+  - Short-lived `accessToken` is kept only in memory in `WebSessionManager` (`apps/web/src/lib/web-session.ts`), restored silently across page reloads via `/api/auth/refresh`, rotated proactively prior to expiry, and retried once in-flight on `401` responses before forcing clean sign-out when refresh fails.
+- **CSRF & Cross-Origin Defense**:
+  - State-changing BFF cookie routes (`/api/auth/refresh`, `/api/auth/logout`) validate `Origin` against the request `Host` / proxy headers and enforce double-submit CSRF matching between the `sf_web_csrf` cookie and `x-csrf-token` header (`/api/auth/csrf`).
+  - Upstream `POST /api/v1/auth/refresh` additionally verifies allowed `Origin` (`CORS_ORIGINS` / `APP_WEB_URL`) when a browser cookie carries the refresh token without a JSON body token.
+
+## Multi-Tenant Scoped Authorization & Operator Endpoints
+
+- **Default-Deny Guards**: Global `ThrottlerGuard` → `JwtAuthGuard` → `PermissionsGuard` → `PlatformOperatorGuard`. Only explicit `@Public()` routes bypass authentication.
+- **Platform Operator Authorization (`/api/v1/system/*`)**:
+  - `GET /api/v1/system/info` remains `@Public()`.
+  - Operational endpoints (`GET /api/v1/system/queues`, `GET /api/v1/system/monitoring`, `POST /api/v1/system/jobs/ping`) require `@PlatformOperator()`, enforced server-side by `PlatformOperatorGuard` checking `users.is_platform_operator === true` on the authenticated principal. Ordinary tenant users (including tenant owners without platform operator flag) receive `403 Forbidden`.
+- **Fail-Closed Business Module Entitlements (`ModuleEntitlementGuard` + Web `resource-loader.ts`)**:
+  - API enforces both tenant activation (`tenant_modules`) and company-level opt-in overrides (`company_modules`).
+  - Web workspace loaders evaluate module state fail-closed (`evaluateTenantModuleEntitlement`): lookup failures never fall back to enabled state, and resource fetch errors surface explicit per-resource alerts and Retry actions instead of fake empty tables.
 - **Hierarchy & Scope Evaluation**:
-  - `TENANT` scope assignments apply across the tenant.
-  - `COMPANY` scope assignments apply to that company and its child branches.
-  - `BRANCH` scope assignments apply strictly to that branch.
+  - `TENANT` scope assignments apply across the tenant; `COMPANY` applies to that company and its branches; `BRANCH` applies strictly to that branch.
   - Conflicting `x-tenant-id` / `x-company-id` / `x-branch-id` headers against route parameters are rejected (`403`) and logged as `AUTHZ_CONTEXT_MISMATCH`.
 - **Anti-Role-Escalation**:
   - Non-owners cannot create, edit, assign, or invite into roles whose `rank >= actor.maxRank` or containing any permission the actor does not hold at that scope.
@@ -27,6 +41,6 @@
 
 ## PostgreSQL Row-Level Security (Defense in Depth)
 
-- Migration `202611300002_auth_rbac_rls` creates non-privileged role `salesflow_app` (`NOBYPASSRLS`) and enables `ENABLE` + `FORCE ROW LEVEL SECURITY` on all 11 tenant-scoped tables (`tenants`, `companies`, `branches`, `tenant_modules`, `company_modules`, `tenant_memberships`, `roles`, `role_permissions`, `membership_role_assignments`, `invitations`, `audit_logs`).
+- Migration `202611300002_auth_rbac_rls` creates non-privileged role `salesflow_app` (`NOBYPASSRLS`) and enables `ENABLE` + `FORCE ROW LEVEL SECURITY` on tenant-scoped tables.
 - `PrismaService.withRlsContext(...)` executes `SET LOCAL ROLE salesflow_app` and binds transaction-local (`is_local = true`) settings (`app.current_user_id`, `app.current_tenant_id`, `app.current_company_id`, `app.current_branch_id`, `app.rls_bypass`) so pooled connections cannot leak tenant state across requests.
 - `audit_logs` has `SELECT` and `INSERT` policies only under `salesflow_app`, enforcing append-only audit integrity at the database engine layer.

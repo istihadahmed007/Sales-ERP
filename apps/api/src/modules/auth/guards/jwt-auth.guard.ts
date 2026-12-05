@@ -58,6 +58,7 @@ export class JwtAuthGuard implements CanActivate {
               displayName: true,
               status: true,
               tokenVersion: true,
+              isPlatformOperator: true,
               emailVerifiedAt: true,
               deletedAt: true,
             },
@@ -88,6 +89,7 @@ export class JwtAuthGuard implements CanActivate {
       email: session.user.email,
       displayName: session.user.displayName,
       tokenVersion: session.user.tokenVersion,
+      isPlatformOperator: Boolean(session.user.isPlatformOperator),
     };
 
     if (request.tenantContext) {

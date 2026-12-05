@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { PlatformOperator } from '../../common/decorators/platform-operator.decorator';
 import { Public } from '../../common/decorators/public.decorator';
 import { SkipTenantScope } from '../../common/decorators/require-permissions.decorator';
 import { AppConfigService } from '../../config/app-config.service';
@@ -35,24 +36,29 @@ export class SystemController {
 
   @ApiBearerAuth()
   @SkipTenantScope()
+  @PlatformOperator()
   @Get('queues')
-  @ApiOperation({ summary: 'Inspect foundational BullMQ queue counts' })
+  @ApiOperation({ summary: 'Inspect foundational BullMQ queue counts (platform operators only)' })
   getQueueMetrics() {
     return this.queueService.getSystemQueueMetrics();
   }
 
   @ApiBearerAuth()
   @SkipTenantScope()
+  @PlatformOperator()
   @Get('monitoring')
-  @ApiOperation({ summary: 'Inspect runtime HTTP telemetry, latency p95, and sanitized error buffer' })
+  @ApiOperation({
+    summary: 'Inspect runtime HTTP telemetry, latency p95, and sanitized error buffer (platform operators only)',
+  })
   getMonitoringSnapshot() {
     return this.errorMonitoring.getSnapshot();
   }
 
   @ApiBearerAuth()
   @SkipTenantScope()
+  @PlatformOperator()
   @Post('jobs/ping')
-  @ApiOperation({ summary: 'Enqueue a diagnostic heartbeat job into BullMQ' })
+  @ApiOperation({ summary: 'Enqueue a diagnostic heartbeat job into BullMQ (platform operators only)' })
   enqueuePing(@Body() dto: EnqueuePingDto) {
     return this.queueService.enqueuePing(dto);
   }

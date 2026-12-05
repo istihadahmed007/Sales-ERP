@@ -36,10 +36,16 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  await app.listen(appConfig.port, appConfig.host);
+  const rawPort = process.env.PORT;
+  const numericPort = rawPort ? Number(rawPort) || appConfig.port : appConfig.port;
+  if (process.env.VERCEL) {
+    await app.listen(rawPort || appConfig.port);
+  } else {
+    await app.listen(numericPort, appConfig.host);
+  }
 
   logger.log(
-    `SalesFlow API listening on http://${appConfig.host}:${appConfig.port}/${appConfig.globalPrefix}/v${appConfig.defaultVersion} (${appConfig.nodeEnv})`,
+    `SalesFlow API listening on http://${appConfig.host}:${rawPort || appConfig.port}/${appConfig.globalPrefix}/v${appConfig.defaultVersion} (${appConfig.nodeEnv})`,
     'Bootstrap',
   );
 }

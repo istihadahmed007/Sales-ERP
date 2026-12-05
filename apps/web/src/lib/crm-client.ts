@@ -1,14 +1,20 @@
 import { type ApiEnvelope } from '@salesflow/shared';
-import { getPublicApiRootUrl } from './api-client';
+import { getPublicApiRootUrl } from './api-client.ts';
+import { getSessionBridge } from './web-session.ts';
 
 export class ApiClientError extends Error {
+  readonly status: number;
+  readonly code?: string;
+
   constructor(
     message: string,
-    public readonly status: number,
-    public readonly code?: string,
+    status: number,
+    code?: string,
   ) {
     super(message);
     this.name = 'ApiClientError';
+    this.status = status;
+    this.code = code;
   }
 }
 
@@ -323,24 +329,54 @@ export interface AuditLogRecord {
   metadata?: Record<string, unknown>;
 }
 
-export async function apiRequest<T>(
+interface ApiSuccessWithPagination<T> {
+  success: true;
+  data: T;
+  pagination?: PaginationMeta;
+}
+
+async function fetchApiEnvelope<T>(
   accessToken: string,
   path: string,
   options: RequestInit = {},
-): Promise<T> {
+): Promise<ApiSuccessWithPagination<T>> {
   const rootUrl = getPublicApiRootUrl();
-  const headers = new Headers(options.headers);
-  headers.set('Authorization', `Bearer ${accessToken}`);
-  if (options.body && !headers.has('Content-Type')) {
-    headers.set('Content-Type', 'application/json');
+  const bridge = getSessionBridge();
+  const initialToken = bridge?.getAccessToken() || accessToken;
+
+  const sendWithToken = async (
+    token: string,
+  ): Promise<{ res: Response; payload: (ApiEnvelope<T> & { pagination?: PaginationMeta }) | null }> => {
+    const headers = new Headers(options.headers);
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+    if (options.body && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+
+    const res = await fetch(`${rootUrl}/api/v1${path}`, {
+      ...options,
+      headers,
+    });
+
+    const payload = (await res.json().catch(() => null)) as
+      | (ApiEnvelope<T> & { pagination?: PaginationMeta })
+      | null;
+    return { res, payload };
+  };
+
+  let { res, payload } = await sendWithToken(initialToken);
+
+  if (res.status === 401 && bridge) {
+    const refreshedToken = await bridge.refreshAccessToken();
+    if (refreshedToken) {
+      ({ res, payload } = await sendWithToken(refreshedToken));
+    } else {
+      bridge.onSessionInvalidated('Session expired or unauthorized. Please sign in again.');
+    }
   }
 
-  const res = await fetch(`${rootUrl}/api/v1${path}`, {
-    ...options,
-    headers,
-  });
-
-  const payload = (await res.json().catch(() => null)) as ApiEnvelope<T> | null;
   if (!res.ok || !payload?.success) {
     const errObj = payload && !payload.success ? payload.error : undefined;
     throw new ApiClientError(
@@ -350,7 +386,32 @@ export async function apiRequest<T>(
     );
   }
 
-  return payload.data;
+  return payload as ApiSuccessWithPagination<T>;
+}
+
+export async function apiRequest<T>(
+  accessToken: string,
+  path: string,
+  options: RequestInit = {},
+): Promise<T> {
+  const envelope = await fetchApiEnvelope<T>(accessToken, path, options);
+  return envelope.data;
+}
+
+export async function apiRequestPaginated<T>(
+  accessToken: string,
+  path: string,
+  options: RequestInit = {},
+): Promise<{ items: T[]; pagination: PaginationMeta }> {
+  const envelope = await fetchApiEnvelope<T[]>(accessToken, path, options);
+  const items = Array.isArray(envelope.data) ? envelope.data : [];
+  const pagination = envelope.pagination ?? {
+    page: 1,
+    limit: Math.max(items.length, 20),
+    total: items.length,
+    totalPages: 1,
+  };
+  return { items, pagination };
 }
 
 export async function downloadAttachmentBlob(

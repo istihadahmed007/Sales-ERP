@@ -6,6 +6,11 @@ import {
   TenantMemberRecord,
   TenantModuleInstallRecord,
 } from './crm-client';
+import {
+  evaluateTenantModuleEntitlement,
+  ResourceCollector,
+  type ResourceLoadFailure,
+} from './resource-loader';
 import { ProductRecord, WarehouseRecord } from './operations-client';
 
 export interface CompanyModuleOverrideRecord {
@@ -153,6 +158,9 @@ export interface RetailWorkspaceSnapshot {
   warehouses: WarehouseRecord[];
   companyModules: CompanyModuleOverrideRecord[];
   retailEnabledForCompany: boolean;
+  moduleCheckKnown: boolean;
+  moduleError: ResourceLoadFailure | null;
+  resourceErrors: ResourceLoadFailure[];
   terminals: PosTerminalRecord[];
   sessions: CashierSessionRecord[];
   posSales: PosSaleRecord[];
@@ -287,6 +295,9 @@ export interface TravelWorkspaceSnapshot {
   parties: CrmParty[];
   companyModules: CompanyModuleOverrideRecord[];
   travelEnabledForCompany: boolean;
+  moduleCheckKnown: boolean;
+  moduleError: ResourceLoadFailure | null;
+  resourceErrors: ResourceLoadFailure[];
   inquiries: TravelInquiryRecord[];
   packages: TravelPackageRecord[];
   quotations: TravelQuotationRecord[];
@@ -295,25 +306,6 @@ export interface TravelWorkspaceSnapshot {
   documents: TravelDocumentRecord[];
   commissions: TravelCommissionRecord[];
   report: TravelReportSummary | null;
-}
-
-function isModuleEnabledAtTenant(
-  moduleKey: string,
-  tenantModules: TenantModuleInstallRecord[],
-  companyOverrides: CompanyModuleOverrideRecord[],
-  companyId: string,
-): boolean {
-  const tm = tenantModules.find((m) => m.module.key === moduleKey);
-  if (!tm || (tm.status !== 'ENABLED' && tm.status !== 'TRIAL')) {
-    return false;
-  }
-  const override = companyOverrides.find(
-    (cm) => cm.companyId === companyId && cm.module.key === moduleKey,
-  );
-  if (override) {
-    return override.isEnabled;
-  }
-  return true;
 }
 
 export async function toggleCompanyModuleActivation(
@@ -337,7 +329,55 @@ export async function fetchCompanyModules(
   return apiRequest<CompanyModuleOverrideRecord[]>(
     accessToken,
     `/business-modules/tenants/${tenantId}/companies/${companyId}`,
-  ).catch(() => []);
+  );
+}
+
+async function resolveExtensionContext(
+  collector: ResourceCollector,
+  accessToken: string,
+  tenantId: string,
+  moduleKey: 'RETAIL_POS' | 'TRAVEL_OPERATIONS',
+  preferredCompanyId?: string,
+) {
+  const [companies, branches, members, tenantModulesOutcome] = await Promise.all([
+    apiRequest<CompanyRecord[]>(accessToken, `/tenants/${tenantId}/companies`),
+    collector.load('branches', 'Branches', apiRequest<BranchRecord[]>(accessToken, `/tenants/${tenantId}/branches`), []),
+    collector.load('members', 'Tenant Members', apiRequest<TenantMemberRecord[]>(accessToken, `/tenants/${tenantId}/members`), []),
+    collector.settle(
+      'tenantModules',
+      'Business Modules',
+      apiRequest<TenantModuleInstallRecord[]>(accessToken, `/business-modules/tenants/${tenantId}`),
+      [],
+    ),
+  ]);
+
+  const companyId =
+    companies.find((c) => c.id === preferredCompanyId)?.id ?? companies[0]?.id ?? '';
+  const companyModulesOutcome = companyId
+    ? await collector.settle(
+        'companyModules',
+        'Company Module Activation',
+        fetchCompanyModules(accessToken, tenantId, companyId),
+        [],
+      )
+    : null;
+
+  const entitlement = evaluateTenantModuleEntitlement(
+    moduleKey,
+    tenantModulesOutcome,
+    companyModulesOutcome
+      ? { companyId, outcome: companyModulesOutcome }
+      : undefined,
+  );
+
+  return {
+    companies,
+    branches,
+    members,
+    companyId,
+    companyModules: companyModulesOutcome?.data ?? [],
+    entitlement,
+  };
 }
 
 export async function fetchRetailWorkspaceSnapshot(
@@ -345,58 +385,49 @@ export async function fetchRetailWorkspaceSnapshot(
   tenantId: string,
   preferredCompanyId?: string,
 ): Promise<RetailWorkspaceSnapshot> {
-  const [companies, branches, members, tenantModules] = await Promise.all([
-    apiRequest<CompanyRecord[]>(accessToken, `/tenants/${tenantId}/companies`).catch(() => []),
-    apiRequest<BranchRecord[]>(accessToken, `/tenants/${tenantId}/branches`).catch(() => []),
-    apiRequest<TenantMemberRecord[]>(accessToken, `/tenants/${tenantId}/members`).catch(() => []),
-    apiRequest<TenantModuleInstallRecord[]>(
-      accessToken,
-      `/business-modules/tenants/${tenantId}`,
-    ).catch(() => []),
-  ]);
-
-  const companyId =
-    companies.find((c) => c.id === preferredCompanyId)?.id ?? companies[0]?.id ?? '';
-  const companyModules = companyId
-    ? await fetchCompanyModules(accessToken, tenantId, companyId)
-    : [];
-  const candidateEnabled = companyId
-    ? isModuleEnabledAtTenant('RETAIL_POS', tenantModules, companyModules, companyId)
-    : false;
+  const collector = new ResourceCollector();
+  const ctx = await resolveExtensionContext(
+    collector,
+    accessToken,
+    tenantId,
+    'RETAIL_POS',
+    preferredCompanyId,
+  );
+  const { companies, branches, members, companyId, companyModules, entitlement } = ctx;
 
   const [customers, products, warehouses] = companyId
     ? await Promise.all([
-        apiRequest<CrmParty[]>(
-          accessToken,
-          `/tenants/${tenantId}/crm/parties?companyId=${companyId}&partyType=CUSTOMER`,
-        ).catch(() => []),
-        apiRequest<ProductRecord[]>(
-          accessToken,
-          `/tenants/${tenantId}/catalog/products?companyId=${companyId}`,
-        ).catch(() => []),
-        apiRequest<WarehouseRecord[]>(
-          accessToken,
-          `/tenants/${tenantId}/inventory/warehouses?companyId=${companyId}`,
-        ).catch(() => []),
+        collector.load(
+          'customers',
+          'Customers',
+          apiRequest<CrmParty[]>(
+            accessToken,
+            `/tenants/${tenantId}/crm/parties?companyId=${companyId}&partyType=CUSTOMER`,
+          ),
+          [],
+        ),
+        collector.load(
+          'products',
+          'Products',
+          apiRequest<ProductRecord[]>(
+            accessToken,
+            `/tenants/${tenantId}/catalog/products?companyId=${companyId}`,
+          ),
+          [],
+        ),
+        collector.load(
+          'warehouses',
+          'Warehouses',
+          apiRequest<WarehouseRecord[]>(
+            accessToken,
+            `/tenants/${tenantId}/inventory/warehouses?companyId=${companyId}`,
+          ),
+          [],
+        ),
       ])
     : [[], [], []];
 
-  const cq = `companyId=${companyId}`;
-  let report: RetailReportSummary | null = null;
-  let retailEnabledForCompany = false;
-  if (companyId && candidateEnabled) {
-    try {
-      report = await apiRequest<RetailReportSummary>(
-        accessToken,
-        `/tenants/${tenantId}/retail/reports/summary?${cq}`,
-      );
-      retailEnabledForCompany = true;
-    } catch {
-      retailEnabledForCompany = false;
-    }
-  }
-
-  if (!companyId || !retailEnabledForCompany) {
+  if (!companyId || !entitlement.enabled) {
     return {
       companies,
       branches,
@@ -406,6 +437,9 @@ export async function fetchRetailWorkspaceSnapshot(
       warehouses,
       companyModules,
       retailEnabledForCompany: false,
+      moduleCheckKnown: entitlement.known,
+      moduleError: entitlement.error,
+      resourceErrors: collector.getErrors(),
       terminals: [],
       sessions: [],
       posSales: [],
@@ -418,18 +452,25 @@ export async function fetchRetailWorkspaceSnapshot(
     };
   }
 
-  const [terminals, sessions, posSales, onlineOrders, returns, promotions, loyalty] =
+  const cq = `companyId=${companyId}`;
+  const [report, terminals, sessions, posSales, onlineOrders, returns, promotions, loyalty] =
     await Promise.all([
-      apiRequest<PosTerminalRecord[]>(accessToken, `/tenants/${tenantId}/retail/terminals?${cq}`).catch(() => []),
-      apiRequest<CashierSessionRecord[]>(accessToken, `/tenants/${tenantId}/retail/sessions?${cq}`).catch(() => []),
-      apiRequest<PosSaleRecord[]>(accessToken, `/tenants/${tenantId}/retail/pos-sales?${cq}`).catch(() => []),
-      apiRequest<OnlineOrderRecord[]>(accessToken, `/tenants/${tenantId}/retail/online-orders?${cq}`).catch(() => []),
-      apiRequest<RetailReturnRecord[]>(accessToken, `/tenants/${tenantId}/retail/returns?${cq}`).catch(() => []),
-      apiRequest<RetailPromotionRecord[]>(accessToken, `/tenants/${tenantId}/retail/promotions?${cq}`).catch(() => []),
-      apiRequest<{ programs: LoyaltyProgramRecord[]; accounts: LoyaltyAccountRecord[] }>(
-        accessToken,
-        `/tenants/${tenantId}/retail/loyalty?${cq}`,
-      ).catch(() => ({ programs: [], accounts: [] })),
+      collector.load('report', 'Retail Summary Report', apiRequest<RetailReportSummary>(accessToken, `/tenants/${tenantId}/retail/reports/summary?${cq}`), null),
+      collector.load('terminals', 'POS Terminals', apiRequest<PosTerminalRecord[]>(accessToken, `/tenants/${tenantId}/retail/terminals?${cq}`), []),
+      collector.load('sessions', 'Cashier Sessions', apiRequest<CashierSessionRecord[]>(accessToken, `/tenants/${tenantId}/retail/sessions?${cq}`), []),
+      collector.load('posSales', 'POS Sales', apiRequest<PosSaleRecord[]>(accessToken, `/tenants/${tenantId}/retail/pos-sales?${cq}`), []),
+      collector.load('onlineOrders', 'Online Orders', apiRequest<OnlineOrderRecord[]>(accessToken, `/tenants/${tenantId}/retail/online-orders?${cq}`), []),
+      collector.load('returns', 'Retail Returns', apiRequest<RetailReturnRecord[]>(accessToken, `/tenants/${tenantId}/retail/returns?${cq}`), []),
+      collector.load('promotions', 'Promotions', apiRequest<RetailPromotionRecord[]>(accessToken, `/tenants/${tenantId}/retail/promotions?${cq}`), []),
+      collector.load(
+        'loyalty',
+        'Loyalty Programs & Accounts',
+        apiRequest<{ programs: LoyaltyProgramRecord[]; accounts: LoyaltyAccountRecord[] }>(
+          accessToken,
+          `/tenants/${tenantId}/retail/loyalty?${cq}`,
+        ),
+        { programs: [], accounts: [] },
+      ),
     ]);
 
   return {
@@ -441,6 +482,9 @@ export async function fetchRetailWorkspaceSnapshot(
     warehouses,
     companyModules,
     retailEnabledForCompany: true,
+    moduleCheckKnown: true,
+    moduleError: null,
+    resourceErrors: collector.getErrors(),
     terminals,
     sessions,
     posSales,
@@ -458,48 +502,29 @@ export async function fetchTravelWorkspaceSnapshot(
   tenantId: string,
   preferredCompanyId?: string,
 ): Promise<TravelWorkspaceSnapshot> {
-  const [companies, branches, members, tenantModules] = await Promise.all([
-    apiRequest<CompanyRecord[]>(accessToken, `/tenants/${tenantId}/companies`).catch(() => []),
-    apiRequest<BranchRecord[]>(accessToken, `/tenants/${tenantId}/branches`).catch(() => []),
-    apiRequest<TenantMemberRecord[]>(accessToken, `/tenants/${tenantId}/members`).catch(() => []),
-    apiRequest<TenantModuleInstallRecord[]>(
-      accessToken,
-      `/business-modules/tenants/${tenantId}`,
-    ).catch(() => []),
-  ]);
-
-  const companyId =
-    companies.find((c) => c.id === preferredCompanyId)?.id ?? companies[0]?.id ?? '';
-  const companyModules = companyId
-    ? await fetchCompanyModules(accessToken, tenantId, companyId)
-    : [];
-  const candidateEnabled = companyId
-    ? isModuleEnabledAtTenant('TRAVEL_OPERATIONS', tenantModules, companyModules, companyId)
-    : false;
+  const collector = new ResourceCollector();
+  const ctx = await resolveExtensionContext(
+    collector,
+    accessToken,
+    tenantId,
+    'TRAVEL_OPERATIONS',
+    preferredCompanyId,
+  );
+  const { companies, branches, members, companyId, companyModules, entitlement } = ctx;
 
   const parties = companyId
-    ? await apiRequest<CrmParty[]>(
-        accessToken,
-        `/tenants/${tenantId}/crm/parties?companyId=${companyId}`,
-      ).catch(() => [])
+    ? await collector.load(
+        'parties',
+        'Customers & Suppliers',
+        apiRequest<CrmParty[]>(
+          accessToken,
+          `/tenants/${tenantId}/crm/parties?companyId=${companyId}`,
+        ),
+        [],
+      )
     : [];
 
-  const cq = `companyId=${companyId}`;
-  let report: TravelReportSummary | null = null;
-  let travelEnabledForCompany = false;
-  if (companyId && candidateEnabled) {
-    try {
-      report = await apiRequest<TravelReportSummary>(
-        accessToken,
-        `/tenants/${tenantId}/travel/reports/summary?${cq}`,
-      );
-      travelEnabledForCompany = true;
-    } catch {
-      travelEnabledForCompany = false;
-    }
-  }
-
-  if (!companyId || !travelEnabledForCompany) {
+  if (!companyId || !entitlement.enabled) {
     return {
       companies,
       branches,
@@ -507,6 +532,9 @@ export async function fetchTravelWorkspaceSnapshot(
       parties,
       companyModules,
       travelEnabledForCompany: false,
+      moduleCheckKnown: entitlement.known,
+      moduleError: entitlement.error,
+      resourceErrors: collector.getErrors(),
       inquiries: [],
       packages: [],
       quotations: [],
@@ -518,15 +546,17 @@ export async function fetchTravelWorkspaceSnapshot(
     };
   }
 
-  const [inquiries, packages, quotations, bookings, visaCases, documents, commissions] =
+  const cq = `companyId=${companyId}`;
+  const [report, inquiries, packages, quotations, bookings, visaCases, documents, commissions] =
     await Promise.all([
-      apiRequest<TravelInquiryRecord[]>(accessToken, `/tenants/${tenantId}/travel/inquiries?${cq}`).catch(() => []),
-      apiRequest<TravelPackageRecord[]>(accessToken, `/tenants/${tenantId}/travel/packages?${cq}`).catch(() => []),
-      apiRequest<TravelQuotationRecord[]>(accessToken, `/tenants/${tenantId}/travel/quotations?${cq}`).catch(() => []),
-      apiRequest<TravelBookingRecord[]>(accessToken, `/tenants/${tenantId}/travel/bookings?${cq}`).catch(() => []),
-      apiRequest<TravelVisaCaseRecord[]>(accessToken, `/tenants/${tenantId}/travel/visa-cases?${cq}`).catch(() => []),
-      apiRequest<TravelDocumentRecord[]>(accessToken, `/tenants/${tenantId}/travel/documents?${cq}`).catch(() => []),
-      apiRequest<TravelCommissionRecord[]>(accessToken, `/tenants/${tenantId}/travel/commissions?${cq}`).catch(() => []),
+      collector.load('report', 'Travel Summary Report', apiRequest<TravelReportSummary>(accessToken, `/tenants/${tenantId}/travel/reports/summary?${cq}`), null),
+      collector.load('inquiries', 'Travel Inquiries', apiRequest<TravelInquiryRecord[]>(accessToken, `/tenants/${tenantId}/travel/inquiries?${cq}`), []),
+      collector.load('packages', 'Travel Packages', apiRequest<TravelPackageRecord[]>(accessToken, `/tenants/${tenantId}/travel/packages?${cq}`), []),
+      collector.load('quotations', 'Travel Quotations', apiRequest<TravelQuotationRecord[]>(accessToken, `/tenants/${tenantId}/travel/quotations?${cq}`), []),
+      collector.load('bookings', 'Travel Bookings', apiRequest<TravelBookingRecord[]>(accessToken, `/tenants/${tenantId}/travel/bookings?${cq}`), []),
+      collector.load('visaCases', 'Visa Cases', apiRequest<TravelVisaCaseRecord[]>(accessToken, `/tenants/${tenantId}/travel/visa-cases?${cq}`), []),
+      collector.load('documents', 'Travel Documents', apiRequest<TravelDocumentRecord[]>(accessToken, `/tenants/${tenantId}/travel/documents?${cq}`), []),
+      collector.load('commissions', 'Agent Commissions', apiRequest<TravelCommissionRecord[]>(accessToken, `/tenants/${tenantId}/travel/commissions?${cq}`), []),
     ]);
 
   return {
@@ -536,6 +566,9 @@ export async function fetchTravelWorkspaceSnapshot(
     parties,
     companyModules,
     travelEnabledForCompany: true,
+    moduleCheckKnown: true,
+    moduleError: null,
+    resourceErrors: collector.getErrors(),
     inquiries,
     packages,
     quotations,

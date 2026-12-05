@@ -28,6 +28,10 @@ import {
   assertRecordScopeAccess,
   buildScopedLocationFilter,
 } from '../../../common/utils/scope-helper';
+import {
+  buildPaginatedResponse,
+  resolvePaginationParams,
+} from '../../../common/utils/pagination';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { AccountingLedgerService } from '../../accounting/services/accounting-ledger.service';
 import { AccountingSubledgerService } from '../../accounting/services/accounting-subledger.service';
@@ -101,32 +105,42 @@ export class SalesBillingService {
       query.companyId,
       query.branchId,
     );
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.SalesInvoiceWhereInput = {
+      tenantId,
+      ...locationFilter,
+      ...(query.customerId ? { customerId: query.customerId } : {}),
+      ...(query.status ? { status: query.status as SalesInvoiceStatus } : {}),
+    };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null, branchId: query.branchId ?? null },
-      (tx) =>
-        tx.salesInvoice.findMany({
-          where: {
-            tenantId,
-            ...locationFilter,
-            ...(query.customerId ? { customerId: query.customerId } : {}),
-            ...(query.status ? { status: query.status as SalesInvoiceStatus } : {}),
-          },
-          include: {
-            customer: { select: { id: true, code: true, name: true, email: true } },
-            salesOrder: { select: { id: true, orderNumber: true, salespersonUserId: true } },
-            arInvoice: { select: { id: true, invoiceNumber: true, balanceAmount: true, status: true } },
-            journalEntry: { select: { id: true, entryNumber: true, status: true } },
-            items: {
-              include: {
-                product: { select: { id: true, sku: true, name: true, unitOfMeasure: true } },
-                taxRate: { select: { id: true, code: true, name: true, ratePercent: true } },
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.salesInvoice.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              customer: { select: { id: true, code: true, name: true, email: true } },
+              salesOrder: { select: { id: true, orderNumber: true, salespersonUserId: true } },
+              arInvoice: { select: { id: true, invoiceNumber: true, balanceAmount: true, status: true } },
+              journalEntry: { select: { id: true, entryNumber: true, status: true } },
+              items: {
+                include: {
+                  product: { select: { id: true, sku: true, name: true, unitOfMeasure: true } },
+                  taxRate: { select: { id: true, code: true, name: true, ratePercent: true } },
+                },
+                orderBy: { lineNumber: 'asc' },
               },
-              orderBy: { lineNumber: 'asc' },
             },
-          },
-          orderBy: { issueDate: 'desc' },
-        }),
+            orderBy: [{ issueDate: 'desc' }, { id: 'desc' }],
+          }),
+          tx.salesInvoice.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 
@@ -596,30 +610,40 @@ export class SalesBillingService {
       query.companyId,
       query.branchId,
     );
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.SalesPaymentWhereInput = {
+      tenantId,
+      ...locationFilter,
+      ...(query.customerId ? { customerId: query.customerId } : {}),
+    };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null, branchId: query.branchId ?? null },
-      (tx) =>
-        tx.salesPayment.findMany({
-          where: {
-            tenantId,
-            ...locationFilter,
-            ...(query.customerId ? { customerId: query.customerId } : {}),
-          },
-          include: {
-            customer: { select: { id: true, code: true, name: true, email: true } },
-            bankAccount: { select: { id: true, code: true, name: true, currency: true } },
-            accountingPayment: { select: { id: true, paymentNumber: true, journalEntryId: true } },
-            allocations: {
-              include: {
-                salesInvoice: {
-                  select: { id: true, invoiceNumber: true, totalAmount: true, balanceAmount: true, status: true },
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.salesPayment.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              customer: { select: { id: true, code: true, name: true, email: true } },
+              bankAccount: { select: { id: true, code: true, name: true, currency: true } },
+              accountingPayment: { select: { id: true, paymentNumber: true, journalEntryId: true } },
+              allocations: {
+                include: {
+                  salesInvoice: {
+                    select: { id: true, invoiceNumber: true, totalAmount: true, balanceAmount: true, status: true },
+                  },
                 },
               },
             },
-          },
-          orderBy: { paymentDate: 'desc' },
-        }),
+            orderBy: [{ paymentDate: 'desc' }, { id: 'desc' }],
+          }),
+          tx.salesPayment.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 
@@ -1040,20 +1064,30 @@ export class SalesBillingService {
       query.companyId,
       query.branchId,
     );
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.SalesCreditNoteWhereInput = { tenantId, ...locationFilter };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null, branchId: query.branchId ?? null },
-      (tx) =>
-        tx.salesCreditNote.findMany({
-          where: { tenantId, ...locationFilter },
-          include: {
-            customer: { select: { id: true, code: true, name: true } },
-            salesInvoice: { select: { id: true, invoiceNumber: true } },
-            journalEntry: { select: { id: true, entryNumber: true, status: true } },
-            items: true,
-          },
-          orderBy: { issueDate: 'desc' },
-        }),
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.salesCreditNote.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              customer: { select: { id: true, code: true, name: true } },
+              salesInvoice: { select: { id: true, invoiceNumber: true } },
+              journalEntry: { select: { id: true, entryNumber: true, status: true } },
+              items: true,
+            },
+            orderBy: [{ issueDate: 'desc' }, { id: 'desc' }],
+          }),
+          tx.salesCreditNote.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 
@@ -1280,20 +1314,30 @@ export class SalesBillingService {
       query.companyId,
       query.branchId,
     );
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.SalesRefundRequestWhereInput = { tenantId, ...locationFilter };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null, branchId: query.branchId ?? null },
-      (tx) =>
-        tx.salesRefundRequest.findMany({
-          where: { tenantId, ...locationFilter },
-          include: {
-            customer: { select: { id: true, code: true, name: true } },
-            salesInvoice: { select: { id: true, invoiceNumber: true } },
-            creditNote: { select: { id: true, creditNoteNumber: true } },
-            bankAccount: { select: { id: true, code: true, name: true } },
-          },
-          orderBy: { createdAt: 'desc' },
-        }),
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.salesRefundRequest.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              customer: { select: { id: true, code: true, name: true } },
+              salesInvoice: { select: { id: true, invoiceNumber: true } },
+              creditNote: { select: { id: true, creditNoteNumber: true } },
+              bankAccount: { select: { id: true, code: true, name: true } },
+            },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          }),
+          tx.salesRefundRequest.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 

@@ -6,6 +6,11 @@ import {
   TenantMemberRecord,
   TenantModuleInstallRecord,
 } from './crm-client';
+import {
+  evaluateTenantModuleEntitlement,
+  ResourceCollector,
+  type ResourceLoadFailure,
+} from './resource-loader';
 
 export interface NotificationTemplateRecord {
   id: string;
@@ -181,6 +186,9 @@ export interface WorkflowWorkspaceSnapshot {
   members: TenantMemberRecord[];
   tenantModules: TenantModuleInstallRecord[];
   workflowEnabled: boolean;
+  moduleCheckKnown: boolean;
+  moduleError: ResourceLoadFailure | null;
+  resourceErrors: ResourceLoadFailure[];
   workflows: WorkflowDefinitionRecord[];
   templates: NotificationTemplateRecord[];
   webhooks: WebhookEndpointRecord[];
@@ -199,27 +207,43 @@ export async function fetchWorkflowWorkspaceSnapshot(
   const appendCompany = (base: string) =>
     cq ? `${base}${base.includes('?') ? '&' : '?'}${cq}` : base;
 
-  const [companies, branches, members, tenantModules] = await Promise.all([
+  const collector = new ResourceCollector();
+  const [companies, branches, members, tenantModulesOutcome] = await Promise.all([
     apiRequest<CompanyRecord[]>(accessToken, `/tenants/${tenantId}/companies?limit=100`),
-    apiRequest<BranchRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/branches?limit=100`)).catch(() => []),
-    apiRequest<TenantMemberRecord[]>(accessToken, `/tenants/${tenantId}/members`).catch(() => []),
-    apiRequest<TenantModuleInstallRecord[]>(accessToken, `/business-modules/tenants/${tenantId}`).catch(() => []),
+    collector.load(
+      'branches',
+      'Branches',
+      apiRequest<BranchRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/branches?limit=100`)),
+      [],
+    ),
+    collector.load(
+      'members',
+      'Tenant Members',
+      apiRequest<TenantMemberRecord[]>(accessToken, `/tenants/${tenantId}/members`),
+      [],
+    ),
+    collector.settle(
+      'tenantModules',
+      'Business Modules',
+      apiRequest<TenantModuleInstallRecord[]>(accessToken, `/business-modules/tenants/${tenantId}`),
+      [],
+    ),
   ]);
 
+  const tenantModules = tenantModulesOutcome.data;
   const effectiveCompanyId = companyId || companies[0]?.id || '';
-  const modInstall = tenantModules.find((m) => m.module.key === 'WORKFLOW_AUTOMATION');
-  const workflowEnabled =
-    tenantModules.length === 0
-      ? true
-      : modInstall?.status === 'ENABLED' || modInstall?.status === 'TRIAL';
+  const entitlement = evaluateTenantModuleEntitlement('WORKFLOW_AUTOMATION', tenantModulesOutcome);
 
-  if (!workflowEnabled) {
+  if (!entitlement.enabled) {
     return {
       companies,
       branches,
       members,
       tenantModules,
       workflowEnabled: false,
+      moduleCheckKnown: entitlement.known,
+      moduleError: entitlement.error,
+      resourceErrors: collector.getErrors(),
       workflows: [],
       templates: [],
       webhooks: [],
@@ -237,34 +261,13 @@ export async function fetchWorkflowWorkspaceSnapshot(
 
   const [workflows, templates, webhooks, executions, approvals, deliveries, stats] =
     await Promise.all([
-      apiRequest<WorkflowDefinitionRecord[]>(
-        accessToken,
-        appendEffectiveCompany(`/tenants/${tenantId}/workflows`),
-      ).catch(() => []),
-      apiRequest<NotificationTemplateRecord[]>(
-        accessToken,
-        appendEffectiveCompany(`/tenants/${tenantId}/workflows/templates`),
-      ).catch(() => []),
-      apiRequest<WebhookEndpointRecord[]>(
-        accessToken,
-        appendEffectiveCompany(`/tenants/${tenantId}/workflows/webhooks`),
-      ).catch(() => []),
-      apiRequest<WorkflowExecutionRecord[]>(
-        accessToken,
-        appendEffectiveCompany(`/tenants/${tenantId}/workflows/executions`),
-      ).catch(() => []),
-      apiRequest<WorkflowApprovalRequestRecord[]>(
-        accessToken,
-        appendEffectiveCompany(`/tenants/${tenantId}/workflows/approvals`),
-      ).catch(() => []),
-      apiRequest<CommunicationDeliveryLogRecord[]>(
-        accessToken,
-        appendEffectiveCompany(`/tenants/${tenantId}/workflows/deliveries`),
-      ).catch(() => []),
-      apiRequest<WorkflowMonitoringStats>(
-        accessToken,
-        appendEffectiveCompany(`/tenants/${tenantId}/workflows/monitoring/stats`),
-      ).catch(() => null),
+      collector.load('workflows', 'Workflows', apiRequest<WorkflowDefinitionRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/workflows`)), []),
+      collector.load('templates', 'Notification Templates', apiRequest<NotificationTemplateRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/workflows/templates`)), []),
+      collector.load('webhooks', 'Webhooks', apiRequest<WebhookEndpointRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/workflows/webhooks`)), []),
+      collector.load('executions', 'Workflow Executions', apiRequest<WorkflowExecutionRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/workflows/executions`)), []),
+      collector.load('approvals', 'Workflow Approvals', apiRequest<WorkflowApprovalRequestRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/workflows/approvals`)), []),
+      collector.load('deliveries', 'Delivery Logs', apiRequest<CommunicationDeliveryLogRecord[]>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/workflows/deliveries`)), []),
+      collector.load('stats', 'Workflow Monitoring Stats', apiRequest<WorkflowMonitoringStats>(accessToken, appendEffectiveCompany(`/tenants/${tenantId}/workflows/monitoring/stats`)), null),
     ]);
 
   return {
@@ -273,6 +276,9 @@ export async function fetchWorkflowWorkspaceSnapshot(
     members,
     tenantModules,
     workflowEnabled: true,
+    moduleCheckKnown: true,
+    moduleError: null,
+    resourceErrors: collector.getErrors(),
     workflows,
     templates,
     webhooks,

@@ -2048,6 +2048,7 @@ export class InMemoryPrismaService {
           if (table === 'users') {
             row.status ??= UserStatus.PENDING_VERIFICATION;
             row.tokenVersion ??= 1;
+            row.isPlatformOperator ??= false;
             row.failedLoginCount ??= 0;
             row.emailVerifiedAt ??= null;
             row.lockedUntil ??= null;

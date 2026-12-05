@@ -30,8 +30,11 @@ import {
 import {
   SalesDeliveryRecord,
   SalesOrderRecord,
+  SalesPagedCollection,
+  SalesPaginationMap,
   SalesQuotationRecord,
 } from '@/lib/sales-client';
+import { PaginationControls } from './pagination-controls';
 
 interface Props {
   accessToken: string;
@@ -49,6 +52,8 @@ interface Props {
   quotations: SalesQuotationRecord[];
   orders: SalesOrderRecord[];
   deliveries: SalesDeliveryRecord[];
+  pagination?: Partial<SalesPaginationMap>;
+  onPageChange?: (collection: SalesPagedCollection, page: number) => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, kind?: 'ok' | 'err') => void;
   onPrintDocument: (kind: 'quotation', id: string) => Promise<void>;
@@ -248,6 +253,8 @@ export function SalesPipelineTab({
   quotations,
   orders,
   deliveries,
+  pagination,
+  onPageChange,
   onRefresh,
   onNotify,
   onPrintDocument,
@@ -832,6 +839,11 @@ export function SalesPipelineTab({
             </tbody>
           </table>
         </div>
+        <PaginationControls
+          label="Quotations"
+          pagination={pagination?.quotations}
+          onPageChange={onPageChange ? (p) => onPageChange('quotations', p) : undefined}
+        />
       </div>
 
       {/* Sales Orders Table */}
@@ -954,6 +966,11 @@ export function SalesPipelineTab({
             </tbody>
           </table>
         </div>
+        <PaginationControls
+          label="Sales Orders"
+          pagination={pagination?.orders}
+          onPageChange={onPageChange ? (p) => onPageChange('orders', p) : undefined}
+        />
       </div>
 
       {/* Delivery Scheduling & Dispatch Tracking */}
@@ -1112,6 +1129,11 @@ export function SalesPipelineTab({
             </tbody>
           </table>
         </div>
+        <PaginationControls
+          label="Deliveries"
+          pagination={pagination?.deliveries}
+          onPageChange={onPageChange ? (p) => onPageChange('deliveries', p) : undefined}
+        />
       </div>
     </div>
   );

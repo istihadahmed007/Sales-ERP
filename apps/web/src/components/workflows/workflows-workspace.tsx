@@ -8,6 +8,11 @@ import {
   fetchWorkflowWorkspaceSnapshot,
   WorkflowWorkspaceSnapshot,
 } from '@/lib/workflows-client';
+import {
+  ModuleVerificationFailedCard,
+  WorkspaceErrorBanner,
+} from '@/components/workspace-error-banner';
+import { classifyResourceError, type ResourceLoadFailure } from '@/lib/resource-loader';
 import { WorkflowVisualBuilder } from './workflow-visual-builder';
 import { WorkflowMonitorTab } from './workflow-monitor-tab';
 import { WorkflowTemplatesTab } from './workflow-templates-tab';
@@ -27,6 +32,9 @@ const EMPTY_SNAPSHOT: WorkflowWorkspaceSnapshot = {
   members: [],
   tenantModules: [],
   workflowEnabled: false,
+  moduleCheckKnown: false,
+  moduleError: null,
+  resourceErrors: [],
   workflows: [],
   templates: [],
   webhooks: [],
@@ -40,7 +48,9 @@ export function WorkflowsWorkspace({ accessToken, tenants, onNotify, onTenantRef
   const [selectedTenantId, setSelectedTenantId] = useState(tenants[0]?.id ?? '');
   const [selectedCompanyId, setSelectedCompanyId] = useState('');
   const [subTab, setSubTab] = useState<WorkflowSubTab>('builder');
+  const [loading, setLoading] = useState(false);
   const [enabling, setEnabling] = useState(false);
+  const [loadError, setLoadError] = useState<ResourceLoadFailure | null>(null);
   const [snapshot, setSnapshot] = useState<WorkflowWorkspaceSnapshot>(EMPTY_SNAPSHOT);
 
   const activeTenantId =
@@ -48,6 +58,8 @@ export function WorkflowsWorkspace({ accessToken, tenants, onNotify, onTenantRef
 
   const refreshWorkspace = useCallback(async () => {
     if (!activeTenantId) return;
+    setLoading(true);
+    setLoadError(null);
     try {
       const next = await fetchWorkflowWorkspaceSnapshot(
         accessToken,
@@ -59,7 +71,11 @@ export function WorkflowsWorkspace({ accessToken, tenants, onNotify, onTenantRef
         setSelectedCompanyId(next.companies[0]!.id);
       }
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Failed to load workflow engine', 'err');
+      const failure = classifyResourceError('workflowsWorkspace', 'Workflows Workspace', err);
+      setLoadError(failure);
+      onNotify(failure.message, 'err');
+    } finally {
+      setLoading(false);
     }
   }, [accessToken, activeTenantId, onNotify, selectedCompanyId]);
 
@@ -69,6 +85,7 @@ export function WorkflowsWorkspace({ accessToken, tenants, onNotify, onTenantRef
     fetchWorkflowWorkspaceSnapshot(accessToken, activeTenantId, selectedCompanyId)
       .then((next) => {
         if (!active) return;
+        setLoadError(null);
         setSnapshot(next);
         if (!selectedCompanyId && next.companies.length > 0) {
           setSelectedCompanyId(next.companies[0]!.id);
@@ -76,8 +93,13 @@ export function WorkflowsWorkspace({ accessToken, tenants, onNotify, onTenantRef
       })
       .catch((err) => {
         if (active) {
-          onNotify(err instanceof Error ? err.message : 'Failed to load workflow engine', 'err');
+          const failure = classifyResourceError('workflowsWorkspace', 'Workflows Workspace', err);
+          setLoadError(failure);
+          onNotify(failure.message, 'err');
         }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
       });
     return () => {
       active = false;
@@ -162,7 +184,36 @@ export function WorkflowsWorkspace({ accessToken, tenants, onNotify, onTenantRef
         </div>
       </div>
 
-      {!snapshot.workflowEnabled ? (
+      {loadError && (
+        <WorkspaceErrorBanner
+          title="Unable to load Workflow Automation workspace"
+          errors={[loadError]}
+          onRetry={refreshWorkspace}
+          retrying={loading}
+        />
+      )}
+
+      {!loadError && snapshot.resourceErrors.length > 0 && (
+        <WorkspaceErrorBanner
+          title="Some Workflow Automation resources failed to load"
+          errors={snapshot.resourceErrors}
+          onRetry={refreshWorkspace}
+          retrying={loading}
+        />
+      )}
+
+      {loadError ? null : !snapshot.moduleCheckKnown && snapshot.moduleError ? (
+        <ModuleVerificationFailedCard
+          moduleName="Workflow Automation"
+          error={snapshot.moduleError}
+          onRetry={refreshWorkspace}
+          retrying={loading}
+        />
+      ) : !snapshot.moduleCheckKnown ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-6 text-xs text-slate-600">
+          Checking Workflow Automation module status and loading flows...
+        </div>
+      ) : !snapshot.workflowEnabled ? (
         <div className="rounded-xl border border-amber-300 bg-amber-50 p-6">
           <h3 className="text-sm font-semibold text-amber-900">
             Workflow Automation Module Is Not Enabled

@@ -16,10 +16,13 @@ import {
   SalesCreditNoteRecord,
   SalesInvoiceRecord,
   SalesOrderRecord,
+  SalesPagedCollection,
+  SalesPaginationMap,
   SalesPaymentRecord,
   SalesRefundRequestRecord,
   SalesReturnRecord,
 } from '@/lib/sales-client';
+import { PaginationControls } from './pagination-controls';
 
 interface Props {
   accessToken: string;
@@ -36,6 +39,8 @@ interface Props {
   creditNotes: SalesCreditNoteRecord[];
   refunds: SalesRefundRequestRecord[];
   returns: SalesReturnRecord[];
+  pagination?: Partial<SalesPaginationMap>;
+  onPageChange?: (collection: SalesPagedCollection, page: number) => void;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string, kind?: 'ok' | 'err') => void;
   onPrintDocument: (kind: 'invoice' | 'receipt', id: string) => Promise<void>;
@@ -64,6 +69,8 @@ export function SalesBillingTab({
   creditNotes,
   refunds,
   returns,
+  pagination,
+  onPageChange,
   onRefresh,
   onNotify,
   onPrintDocument,
@@ -549,6 +556,11 @@ export function SalesBillingTab({
             </tbody>
           </table>
         </div>
+        <PaginationControls
+          label="Invoices"
+          pagination={pagination?.invoices}
+          onPageChange={onPageChange ? (p) => onPageChange('invoices', p) : undefined}
+        />
       </div>
 
       {/* Customer Receipts Table */}
@@ -653,6 +665,11 @@ export function SalesBillingTab({
             </tbody>
           </table>
         </div>
+        <PaginationControls
+          label="Receipts"
+          pagination={pagination?.payments}
+          onPageChange={onPageChange ? (p) => onPageChange('payments', p) : undefined}
+        />
       </div>
 
       {/* Credit Notes, Refund Requests & Sales Returns */}

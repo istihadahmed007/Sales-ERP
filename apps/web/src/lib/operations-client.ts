@@ -5,6 +5,11 @@ import {
   CrmParty,
   TenantModuleInstallRecord,
 } from './crm-client';
+import {
+  evaluateTenantModuleEntitlement,
+  ResourceCollector,
+  type ResourceLoadFailure,
+} from './resource-loader';
 
 export interface ProductCategoryRecord {
   id: string;
@@ -420,6 +425,9 @@ export interface OperationsWorkspaceSnapshot {
   branches: BranchRecord[];
   tenantModules: TenantModuleInstallRecord[];
   inventoryEnabled: boolean;
+  moduleCheckKnown: boolean;
+  moduleError: ResourceLoadFailure | null;
+  resourceErrors: ResourceLoadFailure[];
   categories: ProductCategoryRecord[];
   brands: ProductBrandRecord[];
   taxRates: TaxRateRecord[];
@@ -448,38 +456,46 @@ export async function fetchOperationsWorkspaceSnapshot(
   tenantId: string,
   companyId: string,
 ): Promise<OperationsWorkspaceSnapshot> {
-  const [companies, tenantModules] = await Promise.all([
+  const collector = new ResourceCollector();
+  const [companies, tenantModulesOutcome] = await Promise.all([
     apiRequest<CompanyRecord[]>(accessToken, `/tenants/${tenantId}/companies?limit=100`),
-    apiRequest<TenantModuleInstallRecord[]>(
-      accessToken,
-      `/business-modules/tenants/${tenantId}`,
-    ).catch(() => []),
+    collector.settle(
+      'tenantModules',
+      'Business Modules',
+      apiRequest<TenantModuleInstallRecord[]>(accessToken, `/business-modules/tenants/${tenantId}`),
+      [],
+    ),
   ]);
 
+  const tenantModules = tenantModulesOutcome.data;
   const effectiveCompanyId = companyId || companies[0]?.id || '';
   const cq = effectiveCompanyId ? `companyId=${effectiveCompanyId}` : '';
   const appendCompany = (base: string) =>
     cq ? `${base}${base.includes('?') ? '&' : '?'}${cq}` : base;
 
   const branches = effectiveCompanyId
-    ? await apiRequest<BranchRecord[]>(
-        accessToken,
-        `/tenants/${tenantId}/companies/${effectiveCompanyId}/branches?limit=100`,
-      ).catch(() => [])
+    ? await collector.load(
+        'branches',
+        'Branches',
+        apiRequest<BranchRecord[]>(
+          accessToken,
+          `/tenants/${tenantId}/companies/${effectiveCompanyId}/branches?limit=100`,
+        ),
+        [],
+      )
     : [];
 
-  const invInstall = tenantModules.find((m) => m.module.key === 'INVENTORY');
-  const inventoryEnabled =
-    tenantModules.length === 0
-      ? true
-      : invInstall?.status === 'ENABLED' || invInstall?.status === 'TRIAL';
+  const entitlement = evaluateTenantModuleEntitlement('INVENTORY', tenantModulesOutcome);
 
-  if (!inventoryEnabled) {
+  if (!entitlement.enabled) {
     return {
       companies,
       branches,
       tenantModules,
       inventoryEnabled: false,
+      moduleCheckKnown: entitlement.known,
+      moduleError: entitlement.error,
+      resourceErrors: collector.getErrors(),
       categories: [],
       brands: [],
       taxRates: [],
@@ -527,27 +543,27 @@ export async function fetchOperationsWorkspaceSnapshot(
     goodsReceipts,
     purchaseReturns,
   ] = await Promise.all([
-    apiRequest<ProductCategoryRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/catalog/categories`)).catch(() => []),
-    apiRequest<ProductBrandRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/catalog/brands`)).catch(() => []),
-    apiRequest<TaxRateRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/catalog/tax-rates`)).catch(() => []),
-    apiRequest<ProductRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/catalog/products?limit=100`)).catch(() => []),
-    apiRequest<PriceListRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/catalog/price-lists`)).catch(() => []),
-    apiRequest<WarehouseRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/warehouses`)).catch(() => []),
-    apiRequest<StockBalanceRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/stock?limit=100`)).catch(() => []),
-    apiRequest<InventoryLotRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/lots`)).catch(() => []),
-    apiRequest<InventorySerialRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/serials`)).catch(() => []),
-    apiRequest<StockMovementRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/movements?limit=100`)).catch(() => []),
-    apiRequest<StockReservationRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/reservations`)).catch(() => []),
-    apiRequest<StockTransferRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/transfers`)).catch(() => []),
-    apiRequest<StockCountRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/counts`)).catch(() => []),
-    apiRequest<LowStockAlertRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/alerts`)).catch(() => []),
-    apiRequest<InventorySummaryReport>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/reports/summary`)).catch(() => null),
-    apiRequest<DomainEventRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/domain-events?limit=50`)).catch(() => []),
-    apiRequest<SupplierRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/procurement/suppliers`)).catch(() => []),
-    apiRequest<PurchaseRequestRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/procurement/purchase-requests`)).catch(() => []),
-    apiRequest<PurchaseOrderRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/procurement/purchase-orders`)).catch(() => []),
-    apiRequest<GoodsReceiptRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/procurement/goods-receipts`)).catch(() => []),
-    apiRequest<PurchaseReturnRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/procurement/returns`)).catch(() => []),
+    collector.load('categories', 'Product Categories', apiRequest<ProductCategoryRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/catalog/categories`)), []),
+    collector.load('brands', 'Brands', apiRequest<ProductBrandRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/catalog/brands`)), []),
+    collector.load('taxRates', 'Tax Rates', apiRequest<TaxRateRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/catalog/tax-rates`)), []),
+    collector.load('products', 'Products', apiRequest<ProductRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/catalog/products?limit=100`)), []),
+    collector.load('priceLists', 'Price Lists', apiRequest<PriceListRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/catalog/price-lists`)), []),
+    collector.load('warehouses', 'Warehouses', apiRequest<WarehouseRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/warehouses`)), []),
+    collector.load('stockBalances', 'Stock Balances', apiRequest<StockBalanceRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/stock?limit=100`)), []),
+    collector.load('lots', 'Inventory Lots', apiRequest<InventoryLotRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/lots`)), []),
+    collector.load('serials', 'Inventory Serials', apiRequest<InventorySerialRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/serials`)), []),
+    collector.load('movements', 'Stock Movements', apiRequest<StockMovementRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/movements?limit=100`)), []),
+    collector.load('reservations', 'Stock Reservations', apiRequest<StockReservationRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/reservations`)), []),
+    collector.load('transfers', 'Stock Transfers', apiRequest<StockTransferRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/transfers`)), []),
+    collector.load('counts', 'Stock Counts', apiRequest<StockCountRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/counts`)), []),
+    collector.load('alerts', 'Low Stock Alerts', apiRequest<LowStockAlertRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/alerts`)), []),
+    collector.load('summary', 'Inventory Summary', apiRequest<InventorySummaryReport>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/reports/summary`)), null),
+    collector.load('domainEvents', 'Domain Events', apiRequest<DomainEventRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/inventory/domain-events?limit=50`)), []),
+    collector.load('suppliers', 'Suppliers', apiRequest<SupplierRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/procurement/suppliers`)), []),
+    collector.load('purchaseRequests', 'Purchase Requests', apiRequest<PurchaseRequestRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/procurement/purchase-requests`)), []),
+    collector.load('purchaseOrders', 'Purchase Orders', apiRequest<PurchaseOrderRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/procurement/purchase-orders`)), []),
+    collector.load('goodsReceipts', 'Goods Receipts', apiRequest<GoodsReceiptRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/procurement/goods-receipts`)), []),
+    collector.load('purchaseReturns', 'Purchase Returns', apiRequest<PurchaseReturnRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/procurement/returns`)), []),
   ]);
 
   return {
@@ -555,6 +571,9 @@ export async function fetchOperationsWorkspaceSnapshot(
     branches,
     tenantModules,
     inventoryEnabled: true,
+    moduleCheckKnown: true,
+    moduleError: null,
+    resourceErrors: collector.getErrors(),
     categories,
     brands,
     taxRates,

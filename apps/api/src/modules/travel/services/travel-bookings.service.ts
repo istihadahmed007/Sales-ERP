@@ -22,6 +22,10 @@ import {
   assertRecordScopeAccess,
   buildScopedLocationFilter,
 } from '../../../common/utils/scope-helper';
+import {
+  buildPaginatedResponse,
+  resolvePaginationParams,
+} from '../../../common/utils/pagination';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { AccountingSubledgerService } from '../../accounting/services/accounting-subledger.service';
 import { roundMoney } from '../../accounting/utils/accounting-math';
@@ -121,25 +125,35 @@ export class TravelBookingsService {
       query.companyId,
       query.branchId,
     );
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.TravelBookingWhereInput = {
+      tenantId,
+      ...locationFilter,
+      ...(query.status ? { status: query.status as TravelBookingStatus } : {}),
+    };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null, branchId: query.branchId ?? null },
-      (tx) =>
-        tx.travelBooking.findMany({
-          where: {
-            tenantId,
-            ...locationFilter,
-            ...(query.status ? { status: query.status as TravelBookingStatus } : {}),
-          },
-          include: {
-            customer: { select: { id: true, code: true, name: true, email: true } },
-            package: { select: { id: true, code: true, name: true } },
-            agent: { select: { id: true, displayName: true, email: true } },
-            passengers: true,
-            installments: { orderBy: { installmentNumber: 'asc' } },
-          },
-          orderBy: { createdAt: 'desc' },
-        }),
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.travelBooking.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              customer: { select: { id: true, code: true, name: true, email: true } },
+              package: { select: { id: true, code: true, name: true } },
+              agent: { select: { id: true, displayName: true, email: true } },
+              passengers: true,
+              installments: { orderBy: { installmentNumber: 'asc' } },
+            },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          }),
+          tx.travelBooking.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 

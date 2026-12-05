@@ -51,6 +51,8 @@ describe('validateEnv', () => {
     const validProd = validateEnv({
       ...baseEnv,
       NODE_ENV: 'production',
+      DATABASE_URL: 'postgresql://sf_prod_user:Str0ngProdDbPass!2026@db.internal:5432/salesflow_prod',
+      REDIS_PASSWORD: 'Str0ngProdRedisPass!2026',
       JWT_ACCESS_SECRET: '9a7c4e1b8f2d6a035c9e1b7d4a2f8e60c3b5a7d9e1f20486',
       JWT_REFRESH_SECRET: '4f2b8d6e0a1c9e3b7d5f1a2c8e4b6d09f3a7c5e1b9d20468',
       CORS_ORIGINS: 'https://erp.salesflow.example.com',
@@ -65,12 +67,23 @@ describe('validateEnv', () => {
     expect(validProd.COOKIE_SECURE).toBe(true);
   });
 
-  it('rejects placeholder database/redis secrets and enabled Swagger in production', () => {
+  it('rejects dev database defaults, empty Redis passwords, local dev JWT keys, and enabled Swagger in production', () => {
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        COOKIE_SECURE: 'true',
+        SWAGGER_ENABLED: 'false',
+        CORS_ORIGINS: 'https://erp.salesflow.example.com',
+      }),
+    ).toThrow(/DATABASE_URL.*REDIS_PASSWORD.*JWT_ACCESS_SECRET.*JWT_REFRESH_SECRET/);
+
     expect(() =>
       validateEnv({
         ...baseEnv,
         NODE_ENV: 'production',
         DATABASE_URL: 'postgresql://prod:REPLACE_WITH_STRONG_POSTGRES_PASSWORD@postgres:5432/salesflow',
+        REDIS_PASSWORD: 'Str0ngProdRedisPass!2026',
         JWT_ACCESS_SECRET: '9a7c4e1b8f2d6a035c9e1b7d4a2f8e60c3b5a7d9e1f20486',
         JWT_REFRESH_SECRET: '4f2b8d6e0a1c9e3b7d5f1a2c8e4b6d09f3a7c5e1b9d20468',
         CORS_ORIGINS: 'https://erp.salesflow.example.com',

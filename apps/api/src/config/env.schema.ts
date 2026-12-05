@@ -16,6 +16,9 @@ function hasPlaceholderSecret(value: string): boolean {
   return (
     lower.includes('replace_with') ||
     lower.includes('change-me') ||
+    lower.includes('changeme') ||
+    lower.includes('local-development') ||
+    lower.includes('salesflow_dev') ||
     lower.includes('dev-jwt-secret') ||
     lower.includes('dev-secret') ||
     lower.includes('test-secret') ||
@@ -117,11 +120,25 @@ export const EnvSchema = z
         });
       }
 
-      if (env.REDIS_PASSWORD && hasPlaceholderSecret(env.REDIS_PASSWORD)) {
+      if (!env.REDIS_PASSWORD || env.REDIS_PASSWORD.trim().length < 12) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['REDIS_PASSWORD'],
+          message: 'Production requires REDIS_PASSWORD of at least 12 characters',
+        });
+      } else if (hasPlaceholderSecret(env.REDIS_PASSWORD)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['REDIS_PASSWORD'],
           message: 'Production REDIS_PASSWORD cannot use a placeholder or example secret',
+        });
+      }
+
+      if (!env.RLS_ENABLED) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['RLS_ENABLED'],
+          message: 'Production requires RLS_ENABLED=true',
         });
       }
 

@@ -32,6 +32,10 @@ import {
   buildScopedCompanyFilter,
   buildScopedLocationFilter,
 } from '../../../common/utils/scope-helper';
+import {
+  buildPaginatedResponse,
+  resolvePaginationParams,
+} from '../../../common/utils/pagination';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { RequestClientMeta } from '../../auth/services/auth.service';
 import { generateRecordCode } from '../../crm/utils/normalization';
@@ -230,18 +234,28 @@ export class AccountingSubledgerService {
       query.companyId,
       query.branchId,
     );
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.ArInvoiceWhereInput = { tenantId, ...locationFilter };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null, branchId: query.branchId ?? null },
-      (tx) =>
-        tx.arInvoice.findMany({
-          where: { tenantId, ...locationFilter },
-          include: {
-            party: { select: { id: true, code: true, name: true } },
-            journalEntry: { select: { id: true, entryNumber: true, status: true } },
-          },
-          orderBy: [{ issueDate: 'desc' }, { createdAt: 'desc' }],
-        }),
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.arInvoice.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              party: { select: { id: true, code: true, name: true } },
+              journalEntry: { select: { id: true, entryNumber: true, status: true } },
+            },
+            orderBy: [{ issueDate: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+          }),
+          tx.arInvoice.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 
@@ -487,19 +501,29 @@ export class AccountingSubledgerService {
       query.companyId,
       query.branchId,
     );
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.ApBillWhereInput = { tenantId, ...locationFilter };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null, branchId: query.branchId ?? null },
-      (tx) =>
-        tx.apBill.findMany({
-          where: { tenantId, ...locationFilter },
-          include: {
-            party: { select: { id: true, code: true, name: true } },
-            purchaseOrder: { select: { id: true, poNumber: true } },
-            journalEntry: { select: { id: true, entryNumber: true, status: true } },
-          },
-          orderBy: [{ issueDate: 'desc' }, { createdAt: 'desc' }],
-        }),
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.apBill.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              party: { select: { id: true, code: true, name: true } },
+              purchaseOrder: { select: { id: true, poNumber: true } },
+              journalEntry: { select: { id: true, entryNumber: true, status: true } },
+            },
+            orderBy: [{ issueDate: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+          }),
+          tx.apBill.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 
@@ -818,25 +842,35 @@ export class AccountingSubledgerService {
       query.companyId,
       query.branchId,
     );
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.PaymentWhereInput = { tenantId, ...locationFilter };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null },
-      (tx) =>
-        tx.payment.findMany({
-          where: { tenantId, ...locationFilter },
-          include: {
-            party: { select: { id: true, code: true, name: true } },
-            bankAccount: { select: { id: true, code: true, name: true, currency: true } },
-            journalEntry: { select: { id: true, entryNumber: true, status: true } },
-            allocations: {
-              include: {
-                arInvoice: { select: { id: true, invoiceNumber: true } },
-                apBill: { select: { id: true, billNumber: true } },
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.payment.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              party: { select: { id: true, code: true, name: true } },
+              bankAccount: { select: { id: true, code: true, name: true, currency: true } },
+              journalEntry: { select: { id: true, entryNumber: true, status: true } },
+              allocations: {
+                include: {
+                  arInvoice: { select: { id: true, invoiceNumber: true } },
+                  apBill: { select: { id: true, billNumber: true } },
+                },
               },
             },
-          },
-          orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }],
-        }),
+            orderBy: [{ paymentDate: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+          }),
+          tx.payment.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 
@@ -1341,21 +1375,31 @@ export class AccountingSubledgerService {
       query.companyId,
       query.branchId,
     );
+    const { page, limit, skip } = resolvePaginationParams(query);
+    const where: Prisma.ExpenseWhereInput = { tenantId, ...locationFilter };
 
     return this.prisma.withRlsContext(
       { userId: actor.userId, tenantId, companyId: query.companyId ?? null },
-      (tx) =>
-        tx.expense.findMany({
-          where: { tenantId, ...locationFilter },
-          include: {
-            expenseAccount: { select: { id: true, code: true, name: true } },
-            paymentBankAccount: { select: { id: true, code: true, name: true } },
-            submittedBy: { select: { id: true, displayName: true } },
-            approvedBy: { select: { id: true, displayName: true } },
-            journalEntry: { select: { id: true, entryNumber: true, status: true } },
-          },
-          orderBy: [{ expenseDate: 'desc' }, { createdAt: 'desc' }],
-        }),
+      async (tx) => {
+        const [items, total] = await Promise.all([
+          tx.expense.findMany({
+            where,
+            skip,
+            take: limit,
+            include: {
+              expenseAccount: { select: { id: true, code: true, name: true } },
+              paymentBankAccount: { select: { id: true, code: true, name: true } },
+              submittedBy: { select: { id: true, displayName: true } },
+              approvedBy: { select: { id: true, displayName: true } },
+              journalEntry: { select: { id: true, entryNumber: true, status: true } },
+            },
+            orderBy: [{ expenseDate: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
+          }),
+          tx.expense.count({ where }),
+        ]);
+
+        return buildPaginatedResponse(items, total, page, limit);
+      },
     );
   }
 

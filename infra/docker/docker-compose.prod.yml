@@ -1,7 +1,16 @@
-# Production override: require external .env.production, lock down internal DB/Redis ports,
-# enforce log rotation, and enable automated compressed PostgreSQL backups under --profile backup.
+# Production override:
+# - Loads explicit secrets exclusively from .env.production (and Compose --env-file .env.production).
+# - Base docker-compose.yml holds NO dev credential fallbacks so env_file values can never be shadowed.
+# - Internal PostgreSQL and Redis ports remain unexposed outside the Docker network.
 services:
   postgres:
+    env_file:
+      - path: ../../.env.production
+        required: true
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required in .env.production}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required in .env.production}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required in .env.production}
     ports: !reset []
     logging:
       driver: json-file
@@ -10,6 +19,11 @@ services:
         max-file: "5"
 
   redis:
+    env_file:
+      - path: ../../.env.production
+        required: true
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required in .env.production}
     ports: !reset []
     logging:
       driver: json-file
@@ -19,14 +33,22 @@ services:
 
   api:
     env_file:
-      - ../../.env.production
+      - path: ../../.env.production
+        required: true
     environment:
       NODE_ENV: production
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required in .env.production}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required in .env.production}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?JWT_ACCESS_SECRET is required in .env.production}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?JWT_REFRESH_SECRET is required in .env.production}
+      CORS_ORIGINS: ${CORS_ORIGINS:?CORS_ORIGINS is required in .env.production}
       SWAGGER_ENABLED: "false"
       LOG_PRETTY: "false"
       LOG_LEVEL: info
       RLS_ENABLED: "true"
       COOKIE_SECURE: "true"
+    ports:
+      - "${API_BIND_IP:-127.0.0.1}:${API_PORT:-4000}:4000"
     logging:
       driver: json-file
       options:
@@ -34,10 +56,17 @@ services:
         max-file: "10"
 
   web:
+    build:
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?NEXT_PUBLIC_API_URL is required in .env.production}
     env_file:
-      - ../../.env.production
+      - path: ../../.env.production
+        required: true
     environment:
       NODE_ENV: production
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?NEXT_PUBLIC_API_URL is required in .env.production}
+    ports:
+      - "${WEB_BIND_IP:-127.0.0.1}:${WEB_PORT:-3000}:3000"
     logging:
       driver: json-file
       options:
@@ -53,7 +82,8 @@ services:
       postgres:
         condition: service_healthy
     env_file:
-      - ../../.env.production
+      - path: ../../.env.production
+        required: true
     volumes:
       - ../../backups:/backups
     entrypoint:

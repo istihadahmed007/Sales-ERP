@@ -29,6 +29,16 @@ import {
   TenantMemberRecord,
   TenantModuleInstallRecord,
 } from '@/lib/crm-client';
+import {
+  ModuleVerificationFailedCard,
+  WorkspaceErrorBanner,
+} from '@/components/workspace-error-banner';
+import {
+  classifyResourceError,
+  evaluateTenantModuleEntitlement,
+  ResourceCollector,
+  type ResourceLoadFailure,
+} from '@/lib/resource-loader';
 import { CrmConfigTab } from './crm-config-tab';
 import { CrmDashboardTab } from './crm-dashboard-tab';
 import { CrmLeadsTab } from './crm-leads-tab';
@@ -50,6 +60,9 @@ interface WorkspaceSnapshot {
   members: TenantMemberRecord[];
   auditLogs: AuditLogRecord[];
   crmEnabled: boolean;
+  moduleCheckKnown: boolean;
+  moduleError: ResourceLoadFailure | null;
+  resourceErrors: ResourceLoadFailure[];
   dashboard: CrmDashboardResponse | null;
   leads: CrmLead[];
   board: CrmBoardResponse | null;
@@ -72,32 +85,42 @@ async function fetchCrmWorkspaceSnapshot(
   const appendCompany = (base: string) =>
     cq ? `${base}${base.includes('?') ? '&' : '?'}${cq}` : base;
 
-  const [companies, tenantModules, members, auditLogs] = await Promise.all([
+  const collector = new ResourceCollector();
+  const [companies, tenantModulesOutcome, members, auditLogs] = await Promise.all([
     apiRequest<CompanyRecord[]>(accessToken, `/tenants/${tenantId}/companies?limit=100`),
-    apiRequest<TenantModuleInstallRecord[]>(
-      accessToken,
-      `/business-modules/tenants/${tenantId}`,
-    ).catch(() => []),
-    apiRequest<TenantMemberRecord[]>(accessToken, `/tenants/${tenantId}/members`).catch(() => []),
-    apiRequest<AuditLogRecord[]>(
-      accessToken,
-      appendCompany(`/tenants/${tenantId}/audit-logs?limit=30`),
-    ).catch(() => []),
+    collector.settle(
+      'tenantModules',
+      'Business Modules',
+      apiRequest<TenantModuleInstallRecord[]>(accessToken, `/business-modules/tenants/${tenantId}`),
+      [],
+    ),
+    collector.load(
+      'members',
+      'Tenant Members',
+      apiRequest<TenantMemberRecord[]>(accessToken, `/tenants/${tenantId}/members`),
+      [],
+    ),
+    collector.load(
+      'auditLogs',
+      'CRM Audit Logs',
+      apiRequest<AuditLogRecord[]>(accessToken, appendCompany(`/tenants/${tenantId}/audit-logs?limit=30`)),
+      [],
+    ),
   ]);
 
-  const crmInstall = tenantModules.find((m) => m.module.key === 'CRM');
-  const crmEnabled =
-    tenantModules.length === 0
-      ? true
-      : crmInstall?.status === 'ENABLED' || crmInstall?.status === 'TRIAL';
+  const tenantModules = tenantModulesOutcome.data;
+  const entitlement = evaluateTenantModuleEntitlement('CRM', tenantModulesOutcome);
 
-  if (!crmEnabled) {
+  if (!entitlement.enabled) {
     return {
       companies,
       tenantModules,
       members,
       auditLogs,
       crmEnabled: false,
+      moduleCheckKnown: entitlement.known,
+      moduleError: entitlement.error,
+      resourceErrors: collector.getErrors(),
       dashboard: null,
       leads: [],
       board: null,
@@ -113,44 +136,25 @@ async function fetchCrmWorkspaceSnapshot(
 
   const [dashboard, leads, board, pipelines, sources, lostReasons, parties, segments, tasks] =
     await Promise.all([
-      apiRequest<CrmDashboardResponse>(
-        accessToken,
-        appendCompany(`/tenants/${tenantId}/crm/dashboard`),
-      ),
-      apiRequest<CrmLead[]>(
-        accessToken,
-        appendCompany(`/tenants/${tenantId}/crm/leads?limit=100`),
-      ),
-      apiRequest<CrmBoardResponse>(
-        accessToken,
-        appendCompany(
-          `/tenants/${tenantId}/crm/leads/board${pipelineId ? `?pipelineId=${pipelineId}` : ''}`,
+      collector.load('dashboard', 'CRM Dashboard', apiRequest<CrmDashboardResponse>(accessToken, appendCompany(`/tenants/${tenantId}/crm/dashboard`)), null),
+      collector.load('leads', 'CRM Leads', apiRequest<CrmLead[]>(accessToken, appendCompany(`/tenants/${tenantId}/crm/leads?limit=100`)), []),
+      collector.load(
+        'board',
+        'Pipeline Board',
+        apiRequest<CrmBoardResponse>(
+          accessToken,
+          appendCompany(
+            `/tenants/${tenantId}/crm/leads/board${pipelineId ? `?pipelineId=${pipelineId}` : ''}`,
+          ),
         ),
+        null,
       ),
-      apiRequest<CrmPipeline[]>(
-        accessToken,
-        appendCompany(`/tenants/${tenantId}/crm/pipelines`),
-      ),
-      apiRequest<CrmLeadSource[]>(
-        accessToken,
-        appendCompany(`/tenants/${tenantId}/crm/sources`),
-      ),
-      apiRequest<CrmLostReason[]>(
-        accessToken,
-        appendCompany(`/tenants/${tenantId}/crm/lost-reasons`),
-      ),
-      apiRequest<CrmParty[]>(
-        accessToken,
-        appendCompany(`/tenants/${tenantId}/crm/parties?limit=100`),
-      ),
-      apiRequest<CrmSegment[]>(
-        accessToken,
-        appendCompany(`/tenants/${tenantId}/crm/segments`),
-      ),
-      apiRequest<CrmTask[]>(
-        accessToken,
-        appendCompany(`/tenants/${tenantId}/crm/tasks?limit=100`),
-      ),
+      collector.load('pipelines', 'Sales Pipelines', apiRequest<CrmPipeline[]>(accessToken, appendCompany(`/tenants/${tenantId}/crm/pipelines`)), []),
+      collector.load('sources', 'Lead Sources', apiRequest<CrmLeadSource[]>(accessToken, appendCompany(`/tenants/${tenantId}/crm/sources`)), []),
+      collector.load('lostReasons', 'Lost Reasons', apiRequest<CrmLostReason[]>(accessToken, appendCompany(`/tenants/${tenantId}/crm/lost-reasons`)), []),
+      collector.load('parties', 'Customers & Parties', apiRequest<CrmParty[]>(accessToken, appendCompany(`/tenants/${tenantId}/crm/parties?limit=100`)), []),
+      collector.load('segments', 'Customer Segments', apiRequest<CrmSegment[]>(accessToken, appendCompany(`/tenants/${tenantId}/crm/segments`)), []),
+      collector.load('tasks', 'CRM Tasks', apiRequest<CrmTask[]>(accessToken, appendCompany(`/tenants/${tenantId}/crm/tasks?limit=100`)), []),
     ]);
 
   return {
@@ -159,6 +163,9 @@ async function fetchCrmWorkspaceSnapshot(
     members,
     auditLogs,
     crmEnabled: true,
+    moduleCheckKnown: true,
+    moduleError: null,
+    resourceErrors: collector.getErrors(),
     dashboard,
     leads,
     board,
@@ -180,7 +187,11 @@ export function CrmWorkspace({ accessToken, tenants, onNotify, onTenantRefresh }
   const [companies, setCompanies] = useState<CompanyRecord[]>([]);
   const [members, setMembers] = useState<TenantMemberRecord[]>([]);
   const [tenantModules, setTenantModules] = useState<TenantModuleInstallRecord[]>([]);
-  const [crmEnabled, setCrmEnabled] = useState<boolean>(true);
+  const [crmEnabled, setCrmEnabled] = useState<boolean>(false);
+  const [moduleCheckKnown, setModuleCheckKnown] = useState<boolean>(false);
+  const [moduleError, setModuleError] = useState<ResourceLoadFailure | null>(null);
+  const [resourceErrors, setResourceErrors] = useState<ResourceLoadFailure[]>([]);
+  const [loadError, setLoadError] = useState<ResourceLoadFailure | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
 
   // Quick company creation when tenant has 0 companies
@@ -214,6 +225,9 @@ export function CrmWorkspace({ accessToken, tenants, onNotify, onTenantRefresh }
       setMembers(snap.members);
       setAuditLogs(snap.auditLogs);
       setCrmEnabled(snap.crmEnabled);
+      setModuleCheckKnown(snap.moduleCheckKnown);
+      setModuleError(snap.moduleError);
+      setResourceErrors(snap.resourceErrors);
       setDashboard(snap.dashboard);
       setLeads(snap.leads);
       setBoard(snap.board);
@@ -235,6 +249,7 @@ export function CrmWorkspace({ accessToken, tenants, onNotify, onTenantRefresh }
   const loadWorkspaceData = useCallback(async () => {
     if (!effectiveTenantId) return;
     setLoading(true);
+    setLoadError(null);
     try {
       const snap = await fetchCrmWorkspaceSnapshot(
         accessToken,
@@ -246,9 +261,13 @@ export function CrmWorkspace({ accessToken, tenants, onNotify, onTenantRefresh }
     } catch (err) {
       setLoading(false);
       if (err instanceof ApiClientError && err.status === 403 && err.message.includes('CRM')) {
+        setModuleCheckKnown(true);
+        setModuleError(null);
         setCrmEnabled(false);
       } else {
-        onNotify(err instanceof Error ? err.message : 'Failed to load CRM workspace', 'err');
+        const failure = classifyResourceError('crmWorkspace', 'CRM Workspace', err);
+        setLoadError(failure);
+        onNotify(failure.message, 'err');
       }
     }
   }, [
@@ -271,6 +290,7 @@ export function CrmWorkspace({ accessToken, tenants, onNotify, onTenantRefresh }
     )
       .then((snap) => {
         if (!cancelled) {
+          setLoadError(null);
           applySnapshot(snap, selectedPipelineId);
         }
       })
@@ -278,9 +298,13 @@ export function CrmWorkspace({ accessToken, tenants, onNotify, onTenantRefresh }
         if (cancelled) return;
         setLoading(false);
         if (err instanceof ApiClientError && err.status === 403 && err.message.includes('CRM')) {
+          setModuleCheckKnown(true);
+          setModuleError(null);
           setCrmEnabled(false);
         } else {
-          onNotify(err instanceof Error ? err.message : 'Failed to load CRM workspace', 'err');
+          const failure = classifyResourceError('crmWorkspace', 'CRM Workspace', err);
+          setLoadError(failure);
+          onNotify(failure.message, 'err');
         }
       });
     return () => {
@@ -457,7 +481,36 @@ export function CrmWorkspace({ accessToken, tenants, onNotify, onTenantRefresh }
         </form>
       )}
 
-      {!crmEnabled ? (
+      {loadError && (
+        <WorkspaceErrorBanner
+          title="Unable to load CRM workspace"
+          errors={[loadError]}
+          onRetry={loadWorkspaceData}
+          retrying={loading}
+        />
+      )}
+
+      {!loadError && resourceErrors.length > 0 && (
+        <WorkspaceErrorBanner
+          title="Some CRM datasets failed to load"
+          errors={resourceErrors}
+          onRetry={loadWorkspaceData}
+          retrying={loading}
+        />
+      )}
+
+      {loadError ? null : !moduleCheckKnown && moduleError ? (
+        <ModuleVerificationFailedCard
+          moduleName="CRM"
+          error={moduleError}
+          onRetry={loadWorkspaceData}
+          retrying={loading}
+        />
+      ) : !moduleCheckKnown ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-6 text-xs text-slate-600">
+          Checking CRM module entitlement and loading workspace...
+        </div>
+      ) : !crmEnabled ? (
         <div className="rounded-xl border border-amber-200 bg-amber-50 p-8 text-center space-y-3">
           <Layers className="mx-auto h-7 w-7 text-amber-700" />
           <h3 className="text-base font-semibold text-slate-900">
