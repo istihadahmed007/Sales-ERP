@@ -28,6 +28,7 @@ describe('GoogleOAuthService', () => {
     expect(parsed.searchParams.get('client_id')).toBe(clientId);
     expect(parsed.searchParams.get('code_challenge_method')).toBe('S256');
     expect(parsed.searchParams.get('state')).toBe(state);
+    expect(parsed.searchParams.get('nonce')).toMatch(/^[A-Za-z0-9_-]{40,}$/);
   });
 
   it('cryptographically verifies RS256 Google ID tokens and rejects unverified emails', async () => {
@@ -44,6 +45,7 @@ describe('GoogleOAuthService', () => {
     const validJwt = await new SignJWT({
       email: 'verified.user@gmail.com',
       email_verified: true,
+      nonce: 'expected-oauth-nonce',
       given_name: 'Verified',
       family_name: 'User',
     })
@@ -55,10 +57,11 @@ describe('GoogleOAuthService', () => {
       .setExpirationTime('10m')
       .sign(privateKey);
 
-    const profile = await service.verifyIdToken(validJwt);
+    const profile = await service.verifyIdToken(validJwt, 'expected-oauth-nonce');
     expect(profile.sub).toBe('google-uid-999');
     expect(profile.email).toBe('verified.user@gmail.com');
     expect(profile.emailVerified).toBe(true);
+    await expect(service.verifyIdToken(validJwt, 'different-nonce')).rejects.toThrow(UnauthorizedException);
 
     const unverifiedJwt = await new SignJWT({
       email: 'unverified@gmail.com',
