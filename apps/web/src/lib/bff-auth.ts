@@ -173,3 +173,39 @@ export function buildClearSessionCookies(req: Request): string[] {
     }),
   ];
 }
+
+
+export const WEB_GOOGLE_STATE_COOKIE = 'sf_google_oauth_state';
+export const GOOGLE_OAUTH_STATE_TTL_SECONDS = 600;
+
+export function buildGoogleOAuthStateCookie(req: Request, state: string): string {
+  return serializeCookie(WEB_GOOGLE_STATE_COOKIE, state, {
+    httpOnly: true,
+    secure: shouldUseSecureCookies(req),
+    sameSite: 'Lax',
+    path: '/api/auth/google',
+    maxAge: GOOGLE_OAUTH_STATE_TTL_SECONDS,
+  });
+}
+
+export function buildClearGoogleOAuthStateCookie(req: Request): string {
+  return serializeCookie(WEB_GOOGLE_STATE_COOKIE, '', {
+    httpOnly: true,
+    secure: shouldUseSecureCookies(req),
+    sameSite: 'Lax',
+    path: '/api/auth/google',
+    maxAge: 0,
+    expires: new Date(0),
+  });
+}
+
+export function validateGoogleOAuthState(
+  cookieHeader: string | null | undefined,
+  state: string | null | undefined,
+): boolean {
+  const expected = parseCookies(cookieHeader)[WEB_GOOGLE_STATE_COOKIE] ?? '';
+  if (!expected || !state || expected.length !== state.length) return false;
+  const expectedBytes = Buffer.from(expected, 'utf8');
+  const actualBytes = Buffer.from(state, 'utf8');
+  return expectedBytes.length === actualBytes.length && crypto.timingSafeEqual(expectedBytes, actualBytes);
+}
