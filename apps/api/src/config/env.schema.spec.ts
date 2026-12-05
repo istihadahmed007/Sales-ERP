@@ -37,6 +37,35 @@ describe('validateEnv', () => {
     ).toThrow(/JWT_REFRESH_SECRET/);
   });
 
+  it('requires all Google OAuth settings together', () => {
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        GOOGLE_OAUTH_CLIENT_ID: 'client-id.apps.googleusercontent.com',
+      }),
+    ).toThrow(/GOOGLE_OAUTH_CLIENT_ID/);
+
+    const configured = validateEnv({
+      ...baseEnv,
+      GOOGLE_OAUTH_CLIENT_ID: 'client-id.apps.googleusercontent.com',
+      GOOGLE_OAUTH_CLIENT_SECRET: 'client-secret',
+      GOOGLE_OAUTH_REDIRECT_URI: 'http://localhost:3000/api/auth/google/callback',
+    });
+    expect(configured.GOOGLE_OAUTH_CLIENT_ID).toBe('client-id.apps.googleusercontent.com');
+  });
+
+  it('requires HTTPS for Google OAuth redirect URI in production', () => {
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        GOOGLE_OAUTH_CLIENT_ID: 'client-id.apps.googleusercontent.com',
+        GOOGLE_OAUTH_CLIENT_SECRET: 'client-secret',
+        GOOGLE_OAUTH_REDIRECT_URI: 'http://erp.example.com/api/auth/google/callback',
+      }),
+    ).toThrow(/GOOGLE_OAUTH_REDIRECT_URI/);
+  });
+
   it('enforces strong non-placeholder secrets, secure cookies, and strict CORS in production', () => {
     expect(() =>
       validateEnv({
