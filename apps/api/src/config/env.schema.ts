@@ -111,6 +111,32 @@ export const EnvSchema = z
       });
     }
 
+    const googleOAuthValues = [
+      env.GOOGLE_OAUTH_CLIENT_ID,
+      env.GOOGLE_OAUTH_CLIENT_SECRET,
+      env.GOOGLE_OAUTH_REDIRECT_URI,
+    ];
+    const configuredGoogleValues = googleOAuthValues.filter((value) => value.length > 0).length;
+    if (configuredGoogleValues !== 0 && configuredGoogleValues !== googleOAuthValues.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['GOOGLE_OAUTH_CLIENT_ID'],
+        message: 'Google OAuth requires GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI together',
+      });
+    }
+
+    if (
+      env.NODE_ENV === 'production' &&
+      configuredGoogleValues === googleOAuthValues.length &&
+      !env.GOOGLE_OAUTH_REDIRECT_URI.startsWith('https://')
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['GOOGLE_OAUTH_REDIRECT_URI'],
+        message: 'Production Google OAuth redirect URI must use HTTPS',
+      });
+    }
+
     if (env.NODE_ENV === 'production') {
       if (hasPlaceholderSecret(env.DATABASE_URL)) {
         ctx.addIssue({
