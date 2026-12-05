@@ -139,6 +139,29 @@ export function FoundationDashboard({
   }, []);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const authError = params.get('auth_error');
+    if (!authError) return;
+
+    const messages: Record<string, string> = {
+      google_cancelled: 'Google sign-in was cancelled.',
+      google_failed: 'Google sign-in could not be completed. Please try again.',
+      google_unavailable: 'Google sign-in is not configured or is temporarily unavailable.',
+    };
+    setFeedback({
+      kind: 'err',
+      text: messages[authError] ?? 'Authentication could not be completed.',
+    });
+    params.delete('auth_error');
+    const query = params.toString();
+    window.history.replaceState(
+      null,
+      '',
+      `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`,
+    );
+  }, []);
+
+  useEffect(() => {
     const manager = new WebSessionManager({
       onSessionChanged: (nextSession: ActiveWebSession | null, notice?: string) => {
         setSession(nextSession);
@@ -567,6 +590,28 @@ export function FoundationDashboard({
                     : 'Verify Email'}
             </button>
           </form>
+
+          {authMode === 'login' && (
+            <div className="mt-5 space-y-3">
+              <div className="relative flex items-center">
+                <div className="h-px flex-1 bg-slate-200" />
+                <span className="px-3 text-xs text-slate-500">OR CONTINUE WITH</span>
+                <div className="h-px flex-1 bg-slate-200" />
+              </div>
+              <a
+                href="/api/auth/google"
+                className="flex w-full items-center justify-center gap-3 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 transition hover:border-slate-400 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:ring-offset-2"
+              >
+                <span
+                  aria-hidden="true"
+                  className="flex h-5 w-5 items-center justify-center rounded-full border border-slate-200 text-sm font-bold text-[#4285F4]"
+                >
+                  G
+                </span>
+                Continue with Google
+              </a>
+            </div>
+          )}
         </section>
       ) : (
         <section className="space-y-6">
