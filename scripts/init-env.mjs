@@ -2,11 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const rootDir = process.cwd();
-const devTemplate = path.join(rootDir, '.env.development');
+const rootTemplate = path.join(rootDir, '.env.example');
 const rootEnv = path.join(rootDir, '.env');
 const apiEnv = path.join(rootDir, 'apps', 'api', '.env');
 const webEnv = path.join(rootDir, 'apps', 'web', '.env.local');
-const webDevTemplate = path.join(rootDir, 'apps', 'web', '.env.development');
+const webDevTemplate = path.join(rootDir, 'apps', 'web', '.env.development.example');
 
 function copyIfMissing(src, dest, overwrite = false) {
   if (!fs.existsSync(src)) {
@@ -23,6 +23,6 @@ function copyIfMissing(src, dest, overwrite = false) {
 }
 
 const force = process.argv.includes('--force');
-copyIfMissing(devTemplate, rootEnv, force);
-copyIfMissing(devTemplate, apiEnv, force);
+copyIfMissing(rootTemplate, rootEnv, force);
+copyIfMissing(rootTemplate, apiEnv, force);
 copyIfMissing(webDevTemplate, webEnv, force);
