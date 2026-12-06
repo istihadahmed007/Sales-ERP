@@ -31,7 +31,9 @@ interface AdminAuthContextValue {
   session: ActiveWebSession | null;
   operatorProfile: PlatformOperatorProfile | null;
   gateMessage: string | null;
+  demoResetEpoch: number;
   refreshIdentity: () => Promise<void>;
+  resetDemoWorkspace: () => Promise<{ ok: true } | { ok: false; message: string }>;
   logout: () => Promise<void>;
 }
 
@@ -188,6 +190,7 @@ export function AdminSessionGuard({ children }: { children: React.ReactNode }) {
   const [operatorProfile, setOperatorProfile] = useState<PlatformOperatorProfile | null>(null);
   const [gateMessage, setGateMessage] = useState<string | null>(null);
   const [switchingAccount, setSwitchingAccount] = useState(false);
+  const [demoResetEpoch, setDemoResetEpoch] = useState(0);
 
   const currentAdminUrl = useCallback(() => {
     const qs = searchParams?.toString();
@@ -327,6 +330,20 @@ export function AdminSessionGuard({ children }: { children: React.ReactNode }) {
     [redirectToLogin],
   );
 
+  const resetDemoWorkspace = useCallback(async () => {
+    const mgr = managerRef.current;
+    if (!mgr) {
+      return { ok: false as const, message: 'Active session manager unavailable.' };
+    }
+    const result = await mgr.resetDemoWorkspace();
+    if (!result.ok) {
+      return { ok: false as const, message: result.message };
+    }
+    setDemoResetEpoch((prev) => prev + 1);
+    await refreshIdentity();
+    return { ok: true as const };
+  }, [refreshIdentity]);
+
   if (gateState === 'checking' || gateState === 'unauthenticated') {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-950 px-4 text-slate-200">
@@ -400,7 +417,9 @@ export function AdminSessionGuard({ children }: { children: React.ReactNode }) {
         session,
         operatorProfile,
         gateMessage,
+        demoResetEpoch,
         refreshIdentity,
+        resetDemoWorkspace,
         logout,
       }}
     >

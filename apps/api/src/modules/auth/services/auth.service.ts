@@ -47,6 +47,7 @@ export interface AuthTokenPairResponse {
     avatarUrl: string | null;
     emailVerified: boolean;
     isPlatformOperator: boolean;
+    isDemo?: boolean;
   };
   sessionId: string;
   accessToken: string;
@@ -276,6 +277,13 @@ export class AuthService {
         where: { email, deletedAt: null },
       }),
     );
+
+    if (user?.isDemo && !this.appConfig.isDemoAuthAllowed) {
+      throw new ForbiddenException({
+        code: ApiErrorCode.FORBIDDEN,
+        message: 'Demo authentication is disabled in this environment',
+      });
+    }
 
     if (!user || !user.passwordHash) {
       await this.auditService.record({
@@ -587,7 +595,8 @@ export class AuthService {
       if (
         session.user.deletedAt !== null ||
         session.user.status !== UserStatus.ACTIVE ||
-        session.user.tokenVersion !== claims.tv
+        session.user.tokenVersion !== claims.tv ||
+        (session.user.isDemo && !this.appConfig.isDemoAuthAllowed)
       ) {
         return { ok: false, message: 'User session is no longer valid' };
       }
@@ -1062,6 +1071,7 @@ export class AuthService {
       avatarUrl: user.avatarUrl,
       emailVerified: Boolean(user.emailVerifiedAt),
       isPlatformOperator: Boolean(user.isPlatformOperator),
+      isDemo: Boolean(user.isDemo),
     };
   }
 }

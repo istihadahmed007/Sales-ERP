@@ -47,21 +47,27 @@ export class PlatformAdminController {
 
   @Get('overview')
   @ApiOperation({ summary: 'Cross-tenant platform overview KPIs, telemetry, and revenue trend' })
-  getOverview() {
-    return this.platformAdminService.getOverview();
+  getOverview(@CurrentUser() user: AuthenticatedUser) {
+    return this.platformAdminService.getOverview(user);
   }
 
   @Get('tenants')
   @ApiOperation({ summary: 'List all tenants across the platform' })
-  listTenants(@Query() query: PlatformTenantsQueryDto) {
-    return this.platformAdminService.listTenants(query);
+  listTenants(
+    @Query() query: PlatformTenantsQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.platformAdminService.listTenants(query, user);
   }
 
   @Get('tenants/:tenantId')
   @ApiOperation({ summary: 'Inspect detailed profile and modules of a tenant' })
   @ApiParam({ name: 'tenantId', format: 'uuid' })
-  getTenantDetail(@Param('tenantId', ParseUUIDPipe) tenantId: string) {
-    return this.platformAdminService.getTenantDetail(tenantId);
+  getTenantDetail(
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.platformAdminService.getTenantDetail(tenantId, user);
   }
 
   @Patch('tenants/:tenantId')
@@ -82,8 +88,11 @@ export class PlatformAdminController {
 
   @Get('subscriptions')
   @ApiOperation({ summary: 'Inspect platform-wide tenant subscription plan distribution' })
-  getSubscriptions(@Query() query: PlatformTenantsQueryDto) {
-    return this.platformAdminService.getSubscriptions(query);
+  getSubscriptions(
+    @Query() query: PlatformTenantsQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.platformAdminService.getSubscriptions(query, user);
   }
 
   @Patch('subscriptions/:tenantId')
@@ -110,14 +119,17 @@ export class PlatformAdminController {
 
   @Get('users')
   @ApiOperation({ summary: 'List all platform user accounts (sanitized)' })
-  listUsers(@Query() query: PlatformUsersQueryDto) {
-    return this.platformAdminService.listUsers(query);
+  listUsers(
+    @Query() query: PlatformUsersQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.platformAdminService.listUsers(query, user);
   }
 
   @Get('administrators')
   @ApiOperation({ summary: 'List all Platform Super Administrators and promotion audit trail' })
-  listAdministrators() {
-    return this.platformAdminService.listAdministrators();
+  listAdministrators(@CurrentUser() user: AuthenticatedUser) {
+    return this.platformAdminService.listAdministrators(user);
   }
 
   @Patch('users/:userId/status')
@@ -169,26 +181,38 @@ export class PlatformAdminController {
 
   @Get('sales-revenue')
   @ApiOperation({ summary: 'Cross-tenant sales orders, invoices, payments, POS, and travel revenue metrics' })
-  getSalesAndRevenue(@Query() query: PlatformTenantFilterQueryDto) {
-    return this.platformAdminService.getSalesAndRevenue(query);
+  getSalesAndRevenue(
+    @Query() query: PlatformTenantFilterQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.platformAdminService.getSalesAndRevenue(query, user);
   }
 
   @Get('inventory')
   @ApiOperation({ summary: 'Cross-tenant stock balances, valuation, and open low-stock alerts' })
-  getInventoryOverview(@Query() query: PlatformTenantFilterQueryDto) {
-    return this.platformAdminService.getInventoryOverview(query);
+  getInventoryOverview(
+    @Query() query: PlatformTenantFilterQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.platformAdminService.getInventoryOverview(query, user);
   }
 
   @Get('accounting')
   @ApiOperation({ summary: 'Cross-tenant general ledger debit/credit balance, AR/AP, and recent journals' })
-  getAccountingOverview(@Query() query: PlatformTenantFilterQueryDto) {
-    return this.platformAdminService.getAccountingOverview(query);
+  getAccountingOverview(
+    @Query() query: PlatformTenantFilterQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.platformAdminService.getAccountingOverview(query, user);
   }
 
   @Get('modules')
   @ApiOperation({ summary: 'Platform module catalog and tenant activation matrix' })
-  listModules(@Query() query: PlatformModulesQueryDto) {
-    return this.platformAdminService.listModulesOverview(query);
+  listModules(
+    @Query() query: PlatformModulesQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.platformAdminService.listModulesOverview(query, user);
   }
 
   @Patch('modules/:moduleKey')
@@ -224,14 +248,20 @@ export class PlatformAdminController {
 
   @Get('audit-logs')
   @ApiOperation({ summary: 'Global cross-tenant audit log explorer' })
-  listAuditLogs(@Query() query: PlatformAuditQueryDto) {
-    return this.platformAdminService.listAuditLogs(query);
+  listAuditLogs(
+    @Query() query: PlatformAuditQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.platformAdminService.listAuditLogs(query, user);
   }
 
   @Get('security/summary')
   @ApiOperation({ summary: 'Platform security telemetry, active sessions, locked users, and denied events' })
-  getSecuritySummary(@Query() query: PaginationQueryDto) {
-    return this.platformAdminService.getSecuritySummary(query);
+  getSecuritySummary(
+    @Query() query: PaginationQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.platformAdminService.getSecuritySummary(query, user);
   }
 
   @Delete('security/sessions/:sessionId')
@@ -251,13 +281,13 @@ export class PlatformAdminController {
 
   @Get('system/monitoring')
   @ApiOperation({ summary: 'Database/Redis probe, BullMQ queue metrics, and runtime error/latency telemetry' })
-  getSystemMonitoring() {
-    return this.platformAdminService.getSystemMonitoring();
+  getSystemMonitoring(@CurrentUser() user: AuthenticatedUser) {
+    return this.platformAdminService.getSystemMonitoring(user);
   }
 
   @Get('settings')
   @ApiOperation({ summary: 'Sanitized global security, runtime, and AI governance settings' })
-  getGlobalSettings() {
-    return this.platformAdminService.getGlobalSettings();
+  getGlobalSettings(@CurrentUser() user: AuthenticatedUser) {
+    return this.platformAdminService.getGlobalSettings(user);
   }
 }

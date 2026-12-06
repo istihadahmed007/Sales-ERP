@@ -113,6 +113,88 @@ export function evaluateEmergencyAccessConfig(input: {
   };
 }
 
+export interface DemoAuthEvaluation {
+  enabled: boolean;
+  environment: 'local-development' | 'test' | 'vercel-preview' | 'disabled';
+  reasonCode:
+    | 'ok'
+    | 'demo_auth_disabled'
+    | 'demo_auth_blocked_in_production'
+    | 'demo_auth_unsupported_environment';
+}
+
+export function evaluateDemoAuthConfig(input: {
+  enabled: boolean;
+  nodeEnv?: string | null;
+  vercel?: string | null;
+  vercelEnv?: string | null;
+}): DemoAuthEvaluation {
+  if (!input.enabled) {
+    return {
+      enabled: false,
+      environment: 'disabled',
+      reasonCode: 'demo_auth_disabled',
+    };
+  }
+
+  const rawVercel = (input.vercel ?? '').trim().toLowerCase();
+  const isVercel = Boolean(rawVercel && rawVercel !== '0' && rawVercel !== 'false');
+  const vercelEnv = (input.vercelEnv ?? '').trim().toLowerCase();
+  const nodeEnv = (input.nodeEnv ?? '').trim().toLowerCase();
+
+  if (isVercel) {
+    if (vercelEnv === 'preview' || vercelEnv === 'development') {
+      return {
+        enabled: true,
+        environment: 'vercel-preview',
+        reasonCode: 'ok',
+      };
+    }
+    if (vercelEnv === 'production') {
+      return {
+        enabled: false,
+        environment: 'disabled',
+        reasonCode: 'demo_auth_blocked_in_production',
+      };
+    }
+    return {
+      enabled: false,
+      environment: 'disabled',
+      reasonCode: 'demo_auth_unsupported_environment',
+    };
+  }
+
+  if (nodeEnv === 'development') {
+    return {
+      enabled: true,
+      environment: 'local-development',
+      reasonCode: 'ok',
+    };
+  }
+
+  if (nodeEnv === 'test') {
+    return {
+      enabled: true,
+      environment: 'test',
+      reasonCode: 'ok',
+    };
+  }
+
+  if (nodeEnv === 'production') {
+    return {
+      enabled: false,
+      environment: 'disabled',
+      reasonCode: 'demo_auth_blocked_in_production',
+    };
+  }
+
+  return {
+    enabled: false,
+    environment: 'disabled',
+    reasonCode: 'demo_auth_unsupported_environment',
+  };
+}
+
 export function hasInvalidOriginFormat(origin: string): boolean {
   if (!origin || origin === '*') return false;
   if (origin.endsWith('/')) return true;
@@ -219,6 +301,8 @@ export const EnvSchema = z
   .object({
     NODE_ENV: z.enum(APP_ENVIRONMENTS).default('development'),
     VERCEL: z.string().optional().default(''),
+    VERCEL_ENV: z.string().trim().optional().default(''),
+    VERCEL_BRANCH_URL: z.string().trim().optional().default(''),
     APP_NAME: z.string().trim().min(1).default('SalesFlow ERP API'),
     APP_VERSION: z.string().trim().min(1).default('0.1.0'),
     API_HOST: z.string().trim().min(1).default('0.0.0.0'),
@@ -286,6 +370,7 @@ export const EnvSchema = z
     EMERGENCY_ACCESS_CODE: z.string().trim().optional().default(''),
     EMERGENCY_ACCESS_EXPIRES_AT: z.string().trim().optional().default(''),
     PLATFORM_ADMIN_BOOTSTRAP_SECRET: z.string().trim().optional().default(''),
+    DEMO_AUTH_ENABLED: booleanStringSchema.default(false),
 
     AI_DEFAULT_PROVIDER: z
       .enum(['LOCAL_DETERMINISTIC', 'OPENAI_COMPATIBLE', 'GEMINI_REST', 'ANTHROPIC_COMPATIBLE'])
@@ -394,6 +479,22 @@ export const EnvSchema = z
       }
 
       const isVercelRuntime = Boolean(env.VERCEL?.trim() || process.env.VERCEL);
+      const effectiveVercelEnv = (env.VERCEL_ENV || process.env.VERCEL_ENV || '').trim().toLowerCase();
+      const demoEval = evaluateDemoAuthConfig({
+        enabled: env.DEMO_AUTH_ENABLED,
+        nodeEnv: env.NODE_ENV,
+        vercel: env.VERCEL || process.env.VERCEL,
+        vercelEnv: effectiveVercelEnv,
+      });
+      if (env.DEMO_AUTH_ENABLED && !demoEval.enabled) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['DEMO_AUTH_ENABLED'],
+          message:
+            'DEMO_AUTH_ENABLED cannot be enabled in production; it is permitted only in Vercel Preview or local development',
+        });
+      }
+
       const hasExplicitRedisConfig =
         Boolean(env.REDIS_URL?.trim()) ||
         Boolean(env.REDIS_PASSWORD?.trim()) ||
@@ -591,6 +692,14 @@ export function validateEnv(config: Record<string, unknown>): ValidatedEnv {
         : null;
     const vercelDeployOrigin =
       typeof normalizedConfig.VERCEL_URL === 'string' ? toOrigin(normalizedConfig.VERCEL_URL) : null;
+    const vercelBranchOrigin =
+      typeof normalizedConfig.VERCEL_BRANCH_URL === 'string'
+        ? toOrigin(normalizedConfig.VERCEL_BRANCH_URL)
+        : null;
+    const vercelEnvNormalized = String(normalizedConfig.VERCEL_ENV ?? process.env.VERCEL_ENV ?? '')
+      .trim()
+      .toLowerCase();
+    const isVercelPreview = vercelEnvNormalized === 'preview';
 
     if (!explicitAppWebUrl) {
       let inferredWebOrigin: string | null = null;
@@ -608,7 +717,11 @@ export function validateEnv(config: Record<string, unknown>): ValidatedEnv {
           inferredWebOrigin = toOrigin(firstHttpsCors);
         }
       }
-      inferredWebOrigin = inferredWebOrigin || vercelProdOrigin || vercelDeployOrigin;
+      inferredWebOrigin =
+        inferredWebOrigin ||
+        (isVercelPreview
+          ? vercelBranchOrigin || vercelDeployOrigin || vercelProdOrigin
+          : vercelProdOrigin || vercelDeployOrigin || vercelBranchOrigin);
       if (inferredWebOrigin) {
         normalizedConfig.APP_WEB_URL = inferredWebOrigin;
       }
@@ -635,9 +748,12 @@ export function validateEnv(config: Record<string, unknown>): ValidatedEnv {
     const rawCors =
       typeof normalizedConfig.CORS_ORIGINS === 'string' ? normalizedConfig.CORS_ORIGINS.trim() : '';
     if (!rawCors) {
-      const defaults = [appWebOrigin, vercelProdOrigin, vercelDeployOrigin].filter(
-        (v): v is string => Boolean(v),
-      );
+      const defaults = [
+        appWebOrigin,
+        vercelProdOrigin,
+        vercelDeployOrigin,
+        vercelBranchOrigin,
+      ].filter((v): v is string => Boolean(v));
       if (defaults.length > 0) {
         normalizedConfig.CORS_ORIGINS = Array.from(new Set(defaults)).join(',');
       }
@@ -646,7 +762,12 @@ export function validateEnv(config: Record<string, unknown>): ValidatedEnv {
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
-      const extras = [appWebOrigin, vercelProdOrigin, vercelDeployOrigin].filter(
+      const extras = [
+        appWebOrigin,
+        vercelProdOrigin,
+        vercelDeployOrigin,
+        vercelBranchOrigin,
+      ].filter(
         (v): v is string =>
           Boolean(v) &&
           !existing.includes(v!) &&

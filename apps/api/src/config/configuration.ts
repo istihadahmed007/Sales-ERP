@@ -58,6 +58,7 @@ export interface AppConfiguration {
     googleClientSecret?: string;
     googleRedirectUri?: string;
     emergencyAccessEnabled: boolean;
+    demoAuthEnabled: boolean;
   };
   redis: {
     host: string;
@@ -111,6 +112,7 @@ export function loadConfiguration(): AppConfiguration {
       googleClientSecret: parsed.GOOGLE_OAUTH_CLIENT_SECRET || undefined,
       googleRedirectUri: parsed.GOOGLE_OAUTH_REDIRECT_URI || undefined,
       emergencyAccessEnabled: parsed.EMERGENCY_ACCESS_ENABLED,
+      demoAuthEnabled: parsed.DEMO_AUTH_ENABLED,
     },
     redis: {
       host: parsed.REDIS_HOST,

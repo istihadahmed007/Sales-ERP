@@ -32,10 +32,13 @@ export interface PlatformOperatorProfile {
     timezone: string;
     status: string;
     isPlatformOperator: boolean;
+    isDemo?: boolean;
     emailVerified: boolean;
     lastLoginAt: string | null;
     createdAt: string;
   };
+  demoMode?: boolean;
+  demoAuthAllowed?: boolean;
   sessionId: string;
   activeSessionsCount: number;
   verifiedAt: string;

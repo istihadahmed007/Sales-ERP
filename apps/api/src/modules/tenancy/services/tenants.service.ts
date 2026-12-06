@@ -120,6 +120,7 @@ export class TenantsService {
           defaultLocale: dto.defaultLocale,
           defaultTimezone: dto.defaultTimezone,
           defaultCurrency: dto.defaultCurrency,
+          isDemo: Boolean(actor.isDemo),
           metadata: (dto.metadata ?? {}) as Prisma.InputJsonValue,
         },
       });

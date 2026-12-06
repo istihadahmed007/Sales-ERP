@@ -34,6 +34,8 @@ export class ProfileSessionService {
           locale: true,
           timezone: true,
           status: true,
+          isPlatformOperator: true,
+          isDemo: true,
           emailVerifiedAt: true,
           lastLoginAt: true,
           createdAt: true,
@@ -56,6 +58,7 @@ export class ProfileSessionService {
               slug: true,
               plan: true,
               status: true,
+              isDemo: true,
             },
           },
           roleAssignments: {

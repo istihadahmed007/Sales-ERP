@@ -1,18 +1,4 @@
-import {
-  BadRequestException,
-  Body,
-  Controller,
-  ForbiddenException,
-  Get,
-  HttpCode,
-  HttpException,
-  HttpStatus,
-  Optional,
-  Post,
-  Query,
-  Req,
-  Res,
-} from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpCode, HttpException, HttpStatus, Optional, Post, Query, Req, Res } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { API_CONSTANTS } from '@salesflow/shared';
@@ -33,8 +19,14 @@ import {
   ResetPasswordDto,
   VerifyEmailDto,
 } from '../dto/auth.dto';
-import { AuthService, AuthTokenPairResponse, RequestClientMeta } from '../services/auth.service';
+import { AuthService } from '../services/auth.service';
 import { EmergencyAccessService } from '../services/emergency-access.service';
+import {
+  assertAllowedBrowserOrigin,
+  attachRefreshCookie,
+  clearRefreshCookie,
+  extractClientMeta,
+} from '../utils/auth-http.utils';
 
 const authLimit = () => Number(process.env.AUTH_RATE_LIMIT_MAX || 10);
 const authTtl = () => Number(process.env.AUTH_RATE_LIMIT_TTL_MS || 60000);
@@ -250,13 +242,7 @@ export class AuthController {
     @Req() req: RequestWithContext,
     @Res({ passthrough: true }) res: Response,
   ) {
-    res.clearCookie(API_CONSTANTS.REFRESH_COOKIE_NAME, {
-      httpOnly: true,
-      secure: this.appConfig.cookieSecure,
-      sameSite: 'lax',
-      path: `/${this.appConfig.globalPrefix}/v${this.appConfig.defaultVersion}/auth`,
-      ...(this.appConfig.cookieDomain ? { domain: this.appConfig.cookieDomain } : {}),
-    });
+    clearRefreshCookie(this.appConfig, res);
     return this.authService.logout(user.userId, user.sessionId, this.extractClientMeta(req));
   }
 
@@ -287,57 +273,17 @@ export class AuthController {
       isHttps,
     });
 
-    res.clearCookie(API_CONSTANTS.REFRESH_COOKIE_NAME, {
-      httpOnly: true,
-      secure: this.appConfig.cookieSecure,
-      sameSite: 'lax',
-      path: `/${this.appConfig.globalPrefix}/v${this.appConfig.defaultVersion}/auth`,
-      ...(this.appConfig.cookieDomain ? { domain: this.appConfig.cookieDomain } : {}),
-    });
+    clearRefreshCookie(this.appConfig, res);
 
     return result;
   }
 
   private assertAllowedBrowserOrigin(req: RequestWithContext): void {
-    const fetchSite = req.headers['sec-fetch-site'];
-    if (fetchSite === 'cross-site') {
-      throw new ForbiddenException('Cross-site cookie authentication request rejected');
-    }
-
-    const allowedOrigins = this.appConfig.corsOrigins;
-    const originHeader = req.headers.origin;
-    if (originHeader && typeof originHeader === 'string') {
-      if (allowedOrigins.length === 0 || !allowedOrigins.includes(originHeader)) {
-        throw new ForbiddenException('Cross-origin cookie authentication request rejected');
-      }
-      return;
-    }
-
-    const refererHeader = req.headers.referer;
-    if (refererHeader && typeof refererHeader === 'string') {
-      let refererOrigin: string;
-      try {
-        refererOrigin = new URL(refererHeader).origin;
-      } catch {
-        throw new ForbiddenException('Invalid referer on cookie authentication request');
-      }
-      if (allowedOrigins.length === 0 || !allowedOrigins.includes(refererOrigin)) {
-        throw new ForbiddenException('Cross-origin referer authentication request rejected');
-      }
-    }
+    assertAllowedBrowserOrigin(this.appConfig, req);
   }
 
-  private extractClientMeta(req: RequestWithContext): RequestClientMeta {
-    const forwarded = req.headers['x-forwarded-for'];
-    const ipAddress =
-      typeof forwarded === 'string'
-        ? forwarded.split(',')[0]?.trim()
-        : req.ip || req.socket?.remoteAddress;
-    return {
-      ipAddress,
-      userAgent: req.headers['user-agent'],
-      requestId: req.correlationId,
-    };
+  private extractClientMeta(req: RequestWithContext) {
+    return extractClientMeta(req as RequestWithContext & Request);
   }
 
   private extractSafeErrorInfo(err: unknown): { status: number; errorCode: string } {
@@ -374,14 +320,7 @@ export class AuthController {
     }
   }
 
-  private attachRefreshCookie(res: Response, authResult: AuthTokenPairResponse): void {
-    res.cookie(API_CONSTANTS.REFRESH_COOKIE_NAME, authResult.refreshToken, {
-      httpOnly: true,
-      secure: this.appConfig.cookieSecure,
-      sameSite: 'lax',
-      expires: new Date(authResult.refreshExpiresAt),
-      path: `/${this.appConfig.globalPrefix}/v${this.appConfig.defaultVersion}/auth`,
-      ...(this.appConfig.cookieDomain ? { domain: this.appConfig.cookieDomain } : {}),
-    });
+  private attachRefreshCookie(res: Response, authResult: Parameters<typeof attachRefreshCookie>[2]): void {
+    attachRefreshCookie(this.appConfig, res, authResult);
   }
 }

@@ -428,11 +428,15 @@ export class InMemoryPrismaService {
     return true;
   }
 
-  async withSystemContext<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+  async withSystemContext<T>(fn: (tx: any) => Promise<T>, _options?: unknown): Promise<T> {
     return this.withRlsContext({ bypass: true }, fn);
   }
 
-  async withRlsContext<T>(ctx: RlsExecutionContext, fn: (tx: any) => Promise<T>): Promise<T> {
+  async withRlsContext<T>(
+    ctx: RlsExecutionContext,
+    fn: (tx: any) => Promise<T>,
+    _options?: unknown,
+  ): Promise<T> {
     const tx = this.createTx(ctx);
     const isOuter = this.txDepth === 0;
     const snapshot = isOuter ? clone(this.state) : null;
@@ -484,6 +488,16 @@ export class InMemoryPrismaService {
         if (k === 'tenant' && v && typeof v === 'object') {
           const t = this.state.tenants.find((x) => x.id === row.tenantId);
           if (!t || !matchesRow(t, v)) return false;
+          continue;
+        }
+        if (k === 'user' && v && typeof v === 'object') {
+          const u = this.state.users.find((x) => x.id === row.userId);
+          if (!u || !matchesRow(u, v)) return false;
+          continue;
+        }
+        if (k === 'actor' && v && typeof v === 'object') {
+          const u = this.state.users.find((x) => x.id === row.actorUserId);
+          if (!u || !matchesRow(u, v)) return false;
           continue;
         }
         if (k === 'role' && v && typeof v === 'object') {
@@ -2049,6 +2063,7 @@ export class InMemoryPrismaService {
             row.status ??= UserStatus.PENDING_VERIFICATION;
             row.tokenVersion ??= 1;
             row.isPlatformOperator ??= false;
+            row.isDemo ??= false;
             row.failedLoginCount ??= 0;
             row.emailVerifiedAt ??= null;
             row.lockedUntil ??= null;
@@ -2061,6 +2076,7 @@ export class InMemoryPrismaService {
             row.defaultLocale ??= 'en-US';
             row.defaultTimezone ??= 'UTC';
             row.defaultCurrency ??= 'USD';
+            row.isDemo ??= false;
             row.metadata ??= {};
           }
           if (table === 'companies') {

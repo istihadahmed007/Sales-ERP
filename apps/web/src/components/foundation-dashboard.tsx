@@ -43,6 +43,7 @@ import {
 } from '@/lib/web-session';
 import { AccountingWorkspace } from '@/components/accounting/accounting-workspace';
 import { AiWorkspace } from '@/components/ai/ai-workspace';
+import { DemoModeBanner } from '@/components/auth/demo-mode-banner';
 import { CrmWorkspace } from '@/components/crm/crm-workspace';
 import { OperationsWorkspace } from '@/components/operations/operations-workspace';
 import { RetailWorkspace } from '@/components/retail/retail-workspace';
@@ -118,6 +119,8 @@ export function FoundationDashboard({
     'ai' | 'workflows' | 'retail' | 'travel' | 'sales' | 'accounting' | 'operations' | 'crm' | 'platform'
   >('ai');
   const [submitting, setSubmitting] = useState(false);
+  const [resettingDemo, setResettingDemo] = useState(false);
+  const [demoResetEpoch, setDemoResetEpoch] = useState(0);
   const [revokingSessionId, setRevokingSessionId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
@@ -241,6 +244,30 @@ export function FoundationDashboard({
       }
     } finally {
       setRefreshing(false);
+    }
+  }
+
+  async function handleResetDemo() {
+    if (!sessionManagerRef.current) return;
+    setResettingDemo(true);
+    setFeedback(null);
+    try {
+      const result = await sessionManagerRef.current.resetDemoWorkspace();
+      if (!result.ok) {
+        setFeedback({ kind: 'err', text: result.message });
+        return;
+      }
+      const token = sessionManagerRef.current.getAccessToken() ?? session?.accessToken;
+      if (token) {
+        await loadAuthenticatedWorkspace(token);
+      }
+      setDemoResetEpoch((prev) => prev + 1);
+      setFeedback({
+        kind: 'ok',
+        text: 'Demo sandbox restored to clean initial sample data.',
+      });
+    } finally {
+      setResettingDemo(false);
     }
   }
 
@@ -419,6 +446,17 @@ export function FoundationDashboard({
         </div>
       </header>
 
+      {session.user.isDemo && (
+        <DemoModeBanner
+          variant="workspace"
+          userEmail={session.user.email}
+          userDisplayName={session.user.displayName}
+          tenantLabel={tenants[0]?.name}
+          resetting={resettingDemo}
+          onResetDemo={() => void handleResetDemo()}
+        />
+      )}
+
       {feedback && (
         <div
           role={feedback.kind === 'err' ? 'alert' : 'status'}
@@ -445,7 +483,7 @@ export function FoundationDashboard({
         </div>
       )}
 
-      <section className="space-y-6">
+      <section key={demoResetEpoch} className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-5 py-4">
           <div className="flex items-center gap-3">
             <UserAvatar
@@ -453,7 +491,14 @@ export function FoundationDashboard({
               avatarUrl={session.user.avatarUrl}
             />
             <div>
-              <p className="text-sm font-semibold text-slate-900">{session.user.displayName}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-sm font-semibold text-slate-900">{session.user.displayName}</p>
+                {session.user.isDemo && (
+                  <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 uppercase">
+                    DEMO
+                  </span>
+                )}
+              </div>
               <p className="font-mono text-xs text-slate-500">
                 {session.user.email} · Session {session.sessionId.slice(0, 8)}
               </p>

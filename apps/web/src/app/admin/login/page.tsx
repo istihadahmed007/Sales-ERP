@@ -8,6 +8,7 @@ import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { AdminUnauthorizedScreen } from '@/components/admin/admin-auth-context';
 import { resolveAuthErrorMessage, resolveAuthNoticeMessage } from '@/components/auth/auth-feedback';
 import { AuthShell } from '@/components/auth/auth-shell';
+import { DemoLoginPanel } from '@/components/auth/demo-login-panel';
 import { GoogleSignInButton } from '@/components/auth/google-signin-button';
 import { PasswordInput } from '@/components/auth/password-input';
 import {
@@ -174,6 +175,37 @@ function AdminLoginContent() {
     }
   }
 
+  async function handleDemoAdminLogin() {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    const manager = managerRef.current ?? new WebSessionManager();
+    managerRef.current = manager;
+    configureSessionBridge(manager);
+
+    setSubmitting(true);
+    try {
+      const result = await manager.demoLogin({
+        accountType: 'PLATFORM_ADMIN',
+        deviceType: 'WEB',
+      });
+      if (!result.ok) {
+        setErrorMsg(result.message);
+        return;
+      }
+      await verifyPlatformAdminIdentity(result.session.accessToken);
+      setPassword('');
+      router.replace(nextPath);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to start Demo Platform Super Admin session.',
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function handleInitializePlatformAdmin(bootstrapSecret: string) {
     const mgr = managerRef.current;
     if (!mgr) {
@@ -268,6 +300,12 @@ function AdminLoginContent() {
       )}
 
       <div className="space-y-4">
+        <DemoLoginPanel
+          variant="admin"
+          disabled={submitting}
+          onSelectDemoAccount={() => handleDemoAdminLogin()}
+        />
+
         <GoogleSignInButton from="/admin/login" nextPath={nextPath} disabled={submitting} />
 
         <div className="relative flex items-center py-1">

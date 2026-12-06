@@ -8,6 +8,7 @@ export interface AuthenticatedUser {
   displayName: string;
   tokenVersion: number;
   isPlatformOperator?: boolean;
+  isDemo?: boolean;
 }
 
 export const CurrentUser = createParamDecorator(

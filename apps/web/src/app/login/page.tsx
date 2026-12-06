@@ -12,6 +12,7 @@ import {
   resolveAuthNoticeMessage,
 } from '@/components/auth/auth-feedback';
 import { AuthShell } from '@/components/auth/auth-shell';
+import { DemoLoginPanel } from '@/components/auth/demo-login-panel';
 import { GoogleSignInButton } from '@/components/auth/google-signin-button';
 import { PasswordInput } from '@/components/auth/password-input';
 import { configureSessionBridge, WebSessionManager } from '@/lib/web-session';
@@ -226,6 +227,37 @@ function LoginPageContent() {
     }
   }
 
+  async function handleDemoLogin(accountType: 'WORKSPACE_ADMIN' | 'PLATFORM_ADMIN') {
+    setFeedback(null);
+    const manager = managerRef.current ?? new WebSessionManager();
+    managerRef.current = manager;
+    configureSessionBridge(manager);
+
+    setSubmitting(true);
+    try {
+      const result = await manager.demoLogin({
+        accountType,
+        deviceType: 'WEB',
+      });
+      if (!result.ok) {
+        setFeedback({ kind: 'err', text: result.message });
+        return;
+      }
+      setPassword('');
+      router.replace(accountType === 'PLATFORM_ADMIN' ? '/admin' : nextPath);
+    } catch (err) {
+      setFeedback({
+        kind: 'err',
+        text:
+          err instanceof Error && err.message
+            ? `Unable to start demo session: ${err.message}`
+            : 'Unable to start demo session.',
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   const title =
     authMode === 'login'
       ? 'Sign in to your workspace'
@@ -350,6 +382,12 @@ function LoginPageContent() {
 
       {authMode === 'login' && (
         <div className="mt-5 space-y-4">
+          <DemoLoginPanel
+            variant="workspace"
+            disabled={submitting}
+            onSelectDemoAccount={handleDemoLogin}
+          />
+
           <GoogleSignInButton from="/login" nextPath={nextPath} disabled={submitting} />
 
           <div className="relative flex items-center py-1">

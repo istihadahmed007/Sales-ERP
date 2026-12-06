@@ -122,6 +122,7 @@ model User {
   emailVerifiedAt   DateTime?  @map("email_verified_at") @db.Timestamptz(6)
   tokenVersion       Int        @default(1) @map("token_version")
   isPlatformOperator Boolean    @default(false) @map("is_platform_operator")
+  isDemo             Boolean    @default(false) @map("is_demo")
   failedLoginCount   Int        @default(0) @map("failed_login_count")
   lockedUntil       DateTime?  @map("locked_until") @db.Timestamptz(6)
   lastLoginAt       DateTime?  @map("last_login_at") @db.Timestamptz(6)
@@ -235,6 +236,7 @@ model User {
 
   @@index([status])
   @@index([deletedAt])
+  @@index([isDemo])
   @@map("users")
 }
 
@@ -312,6 +314,7 @@ model Tenant {
   defaultLocale   String           @default("en-US") @map("default_locale") @db.VarChar(16)
   defaultTimezone String           @default("UTC") @map("default_timezone") @db.VarChar(64)
   defaultCurrency String           @default("USD") @map("default_currency") @db.VarChar(3)
+  isDemo          Boolean          @default(false) @map("is_demo")
   metadata        Json             @default("{}")
   createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt       DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -431,6 +434,7 @@ model Tenant {
 
   @@index([status])
   @@index([deletedAt])
+  @@index([isDemo])
   @@map("tenants")
 }
 

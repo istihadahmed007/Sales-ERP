@@ -58,6 +58,13 @@ describe('PlatformAdminService', () => {
     aiRequestTimeoutMs: 15000,
     aiGatewayUrl: 'https://ai.internal/v1',
     aiGatewayApiKey: 'super-secret-ai-gateway-key',
+    demoAuthEnabled: false,
+    isDemoAuthAllowed: false,
+    evaluateDemoAuth: () => ({
+      enabled: false,
+      environment: 'disabled',
+      reasonCode: 'demo_auth_disabled',
+    }),
   };
 
   beforeEach(() => {

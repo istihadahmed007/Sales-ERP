@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  evaluateDemoAuthConfig,
   evaluateEmergencyAccessConfig,
   isStrongEmergencyAccessCode,
   validateEnv,
@@ -418,5 +419,104 @@ describe('validateEnv', () => {
       PLATFORM_ADMIN_BOOTSTRAP_SECRET: strongBootstrap,
     });
     expect(valid.PLATFORM_ADMIN_BOOTSTRAP_SECRET).toBe(strongBootstrap);
+  });
+
+  it('enforces demo auth gate: allowed only with DEMO_AUTH_ENABLED=true in Vercel Preview or local dev/test', () => {
+    expect(
+      evaluateDemoAuthConfig({ enabled: false, nodeEnv: 'development' }),
+    ).toEqual({ enabled: false, environment: 'disabled', reasonCode: 'demo_auth_disabled' });
+
+    expect(
+      evaluateDemoAuthConfig({ enabled: true, nodeEnv: 'development' }),
+    ).toEqual({ enabled: true, environment: 'local-development', reasonCode: 'ok' });
+
+    expect(
+      evaluateDemoAuthConfig({ enabled: true, nodeEnv: 'test' }),
+    ).toEqual({ enabled: true, environment: 'test', reasonCode: 'ok' });
+
+    expect(
+      evaluateDemoAuthConfig({
+        enabled: true,
+        nodeEnv: 'production',
+        vercel: '1',
+        vercelEnv: 'preview',
+      }),
+    ).toEqual({ enabled: true, environment: 'vercel-preview', reasonCode: 'ok' });
+
+    expect(
+      evaluateDemoAuthConfig({
+        enabled: true,
+        nodeEnv: 'production',
+        vercel: '1',
+        vercelEnv: 'production',
+      }),
+    ).toEqual({
+      enabled: false,
+      environment: 'disabled',
+      reasonCode: 'demo_auth_blocked_in_production',
+    });
+
+    expect(
+      evaluateDemoAuthConfig({ enabled: true, nodeEnv: 'production' }),
+    ).toEqual({
+      enabled: false,
+      environment: 'disabled',
+      reasonCode: 'demo_auth_blocked_in_production',
+    });
+
+    const prodDb = 'postgresql://sf_prod_user:Str0ngProdDbPass!2026@db.internal:5432/salesflow_prod';
+    const prodRedis = 'Str0ngProdRedisPass!2026';
+
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        DATABASE_URL: prodDb,
+        REDIS_PASSWORD: prodRedis,
+        JWT_ACCESS_SECRET: prodAccess,
+        JWT_REFRESH_SECRET: prodRefresh,
+        APP_WEB_URL: 'https://erp.acme-corp.com',
+        CORS_ORIGINS: 'https://erp.acme-corp.com',
+        COOKIE_SECURE: 'true',
+        SWAGGER_ENABLED: 'false',
+        DEMO_AUTH_ENABLED: 'true',
+      }),
+    ).toThrow(/DEMO_AUTH_ENABLED/);
+
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        VERCEL: '1',
+        VERCEL_ENV: 'production',
+        VERCEL_URL: 'erp.acme-corp.com',
+        DATABASE_URL: prodDb,
+        REDIS_PASSWORD: prodRedis,
+        JWT_ACCESS_SECRET: prodAccess,
+        JWT_REFRESH_SECRET: prodRefresh,
+        APP_WEB_URL: 'https://erp.acme-corp.com',
+        CORS_ORIGINS: 'https://erp.acme-corp.com',
+        COOKIE_SECURE: 'true',
+        SWAGGER_ENABLED: 'false',
+        DEMO_AUTH_ENABLED: 'true',
+      }),
+    ).toThrow(/DEMO_AUTH_ENABLED/);
+
+    const previewParsed = validateEnv({
+      ...baseEnv,
+      NODE_ENV: 'production',
+      VERCEL: '1',
+      VERCEL_ENV: 'preview',
+      VERCEL_URL: 'sales-erp-git-demo.vercel.app',
+      DATABASE_URL: prodDb,
+      REDIS_PASSWORD: prodRedis,
+      JWT_ACCESS_SECRET: prodAccess,
+      JWT_REFRESH_SECRET: prodRefresh,
+      COOKIE_SECURE: 'true',
+      SWAGGER_ENABLED: 'false',
+      DEMO_AUTH_ENABLED: 'true',
+    });
+    expect(previewParsed.DEMO_AUTH_ENABLED).toBe(true);
+    expect(previewParsed.VERCEL_ENV).toBe('preview');
   });
 });

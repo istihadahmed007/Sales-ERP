@@ -9,6 +9,7 @@ import { UserStatus } from '@prisma/client';
 import { ApiErrorCode } from '@salesflow/contracts';
 import { IS_PUBLIC_KEY } from '../../../common/decorators/public.decorator';
 import { RequestWithContext } from '../../../common/decorators/tenant-context.decorator';
+import { AppConfigService } from '../../../config/app-config.service';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { TokenService } from '../services/token.service';
 
@@ -18,6 +19,7 @@ export class JwtAuthGuard implements CanActivate {
     private readonly reflector: Reflector,
     private readonly tokenService: TokenService,
     private readonly prisma: PrismaService,
+    private readonly appConfig: AppConfigService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -59,6 +61,7 @@ export class JwtAuthGuard implements CanActivate {
               status: true,
               tokenVersion: true,
               isPlatformOperator: true,
+              isDemo: true,
               emailVerifiedAt: true,
               deletedAt: true,
             },
@@ -75,7 +78,8 @@ export class JwtAuthGuard implements CanActivate {
       session.user.deletedAt !== null ||
       session.user.status !== UserStatus.ACTIVE ||
       !session.user.emailVerifiedAt ||
-      session.user.tokenVersion !== claims.tv
+      session.user.tokenVersion !== claims.tv ||
+      (session.user.isDemo && !this.appConfig.isDemoAuthAllowed)
     ) {
       throw new UnauthorizedException({
         code: ApiErrorCode.UNAUTHORIZED,
@@ -90,6 +94,7 @@ export class JwtAuthGuard implements CanActivate {
       displayName: session.user.displayName,
       tokenVersion: session.user.tokenVersion,
       isPlatformOperator: Boolean(session.user.isPlatformOperator),
+      isDemo: Boolean(session.user.isDemo),
     };
 
     if (request.tenantContext) {

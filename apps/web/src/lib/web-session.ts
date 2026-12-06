@@ -158,6 +158,87 @@ export class WebSessionManager implements SessionBridge {
     return { ok: true, session: active };
   }
 
+  async demoLogin(input: {
+    accountType: 'WORKSPACE_ADMIN' | 'PLATFORM_ADMIN';
+    resetBeforeLogin?: boolean;
+    deviceName?: string;
+    deviceType?: string;
+  }): Promise<{ ok: true; session: ActiveWebSession } | { ok: false; message: string }> {
+    const res = await this.fetchImpl('/api/auth/demo/login', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        accountType: input.accountType,
+        resetBeforeLogin: Boolean(input.resetBeforeLogin),
+        deviceType: input.deviceType ?? 'WEB',
+        ...(input.deviceName?.trim() ? { deviceName: input.deviceName.trim() } : {}),
+      }),
+    });
+
+    const json = (await res.json().catch(() => null)) as {
+      success?: boolean;
+      csrfToken?: string;
+      data?: AuthSessionResponse;
+      error?: { message?: string };
+    } | null;
+
+    if (!res.ok || !json?.success || !json.data) {
+      return {
+        ok: false,
+        message: json?.error?.message || `Demo login failed (HTTP ${res.status})`,
+      };
+    }
+
+    if (json.csrfToken) {
+      this.csrfToken = json.csrfToken;
+    }
+
+    this.lastRefreshError = null;
+    const active = this.commitSession(json.data);
+    return { ok: true, session: active };
+  }
+
+  async resetDemoWorkspace(): Promise<
+    { ok: true; tenantId?: string; resetAt?: string } | { ok: false; message: string }
+  > {
+    const accessToken = this.session?.accessToken;
+    if (!accessToken) {
+      return { ok: false, message: 'Active demo session is required to reset demo data.' };
+    }
+
+    const csrf = await this.ensureCsrfToken();
+    const res = await this.fetchImpl('/api/auth/demo/reset', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+        ...(csrf ? { [WEB_CSRF_HEADER]: csrf } : {}),
+      },
+      body: JSON.stringify({}),
+    });
+
+    const json = (await res.json().catch(() => null)) as {
+      success?: boolean;
+      data?: { tenantId?: string; resetAt?: string };
+      error?: { message?: string };
+    } | null;
+
+    if (!res.ok || !json?.success) {
+      return {
+        ok: false,
+        message: json?.error?.message || `Failed to reset demo data (HTTP ${res.status})`,
+      };
+    }
+
+    return {
+      ok: true,
+      tenantId: json.data?.tenantId,
+      resetAt: json.data?.resetAt,
+    };
+  }
+
   async emergencyLogin(input: {
     email: string;
     emergencyCode: string;

@@ -70,6 +70,45 @@ export class PlatformAdminService {
     private readonly errorMonitoring: ErrorMonitoringService,
   ) {}
 
+  private async resolveScopedTenants(
+    tx: Prisma.TransactionClient,
+    isDemoScope: boolean,
+    requestedTenantId?: string,
+  ) {
+    const tenants = await tx.tenant.findMany({
+      where: { deletedAt: null, isDemo: isDemoScope },
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        defaultCurrency: true,
+        plan: true,
+        status: true,
+        isDemo: true,
+      },
+    });
+
+    if (requestedTenantId) {
+      const matched = tenants.find((t) => t.id === requestedTenantId);
+      if (!matched) {
+        const otherScopeTenant = await tx.tenant.findFirst({
+          where: { id: requestedTenantId, deletedAt: null },
+          select: { id: true, isDemo: true },
+        });
+        if (otherScopeTenant) {
+          throw new ForbiddenException(
+            isDemoScope
+              ? 'Demo platform operator cannot access non-demo tenant data'
+              : 'Non-demo platform operator cannot inspect demo tenant records',
+          );
+        }
+      }
+      return { tenants, tenantIds: [requestedTenantId] };
+    }
+
+    return { tenants, tenantIds: tenants.map((t) => t.id) };
+  }
+
   async getOperatorMe(actor: AuthenticatedUser) {
     return this.prisma.withSystemContext(async (tx) => {
       const now = new Date();
@@ -87,6 +126,7 @@ export class PlatformAdminService {
             timezone: true,
             status: true,
             isPlatformOperator: true,
+            isDemo: true,
             emailVerifiedAt: true,
             lastLoginAt: true,
             createdAt: true,
@@ -100,12 +140,18 @@ export class PlatformAdminService {
       if (!user || !user.isPlatformOperator) {
         throw new ForbiddenException('Platform operator privileges are required');
       }
+      if (user.isDemo && !this.appConfig.isDemoAuthAllowed) {
+        throw new ForbiddenException('Demo mode is disabled in this environment');
+      }
 
       return {
         operator: {
           ...user,
+          isDemo: Boolean(user.isDemo),
           emailVerified: Boolean(user.emailVerifiedAt),
         },
+        demoMode: Boolean(user.isDemo),
+        demoAuthAllowed: this.appConfig.isDemoAuthAllowed,
         sessionId: actor.sessionId,
         activeSessionsCount,
         verifiedAt: now.toISOString(),
@@ -113,16 +159,53 @@ export class PlatformAdminService {
     });
   }
 
-  async getOverview() {
+  async getOverview(actor?: AuthenticatedUser) {
     const now = new Date();
     const last24h = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    const isDemoScope = Boolean(actor?.isDemo);
 
     const dbData = await this.prisma.withSystemContext(async (tx) => {
+      const [tenants, users, catalogModules] = await Promise.all([
+        tx.tenant.findMany({
+          where: { deletedAt: null, isDemo: isDemoScope },
+          orderBy: { createdAt: 'desc' },
+          include: {
+            _count: {
+              select: {
+                companies: true,
+                branches: true,
+                tenantModules: true,
+              },
+            },
+          },
+        }),
+        tx.user.findMany({
+          where: { deletedAt: null, isDemo: isDemoScope },
+          select: {
+            id: true,
+            status: true,
+            isPlatformOperator: true,
+            failedLoginCount: true,
+            lockedUntil: true,
+          },
+        }),
+        tx.businessModule.findMany({
+          select: { id: true, key: true, isActive: true, isCore: true },
+        }),
+      ]);
+
+      const scopedTenantIds = tenants.map((t) => t.id);
+      const scopedUserIds = users.map((u) => u.id);
+      const tenantFilter = { tenantId: { in: scopedTenantIds } };
+      const auditScopeWhere: Prisma.AuditLogWhereInput = {
+        OR: [
+          { tenantId: { in: scopedTenantIds } },
+          { actorUserId: { in: scopedUserIds } },
+        ],
+      };
+
       const [
-        tenants,
-        users,
         activeSessions,
-        catalogModules,
         tenantModules,
         salesOrders,
         salesInvoices,
@@ -141,42 +224,19 @@ export class PlatformAdminService {
         totalAuditLogs,
         recentAuditLogs,
       ] = await Promise.all([
-        tx.tenant.findMany({
-          where: { deletedAt: null },
-          orderBy: { createdAt: 'desc' },
-          include: {
-            _count: {
-              select: {
-                companies: true,
-                branches: true,
-                tenantModules: true,
-              },
-            },
-          },
-        }),
-        tx.user.findMany({
-          where: { deletedAt: null },
-          select: {
-            id: true,
-            status: true,
-            isPlatformOperator: true,
-            failedLoginCount: true,
-            lockedUntil: true,
-          },
-        }),
         tx.userSession.count({
-          where: { revokedAt: null, expiresAt: { gt: now } },
-        }),
-        tx.businessModule.findMany({
-          select: { id: true, key: true, isActive: true, isCore: true },
+          where: { userId: { in: scopedUserIds }, revokedAt: null, expiresAt: { gt: now } },
         }),
         tx.tenantModule.findMany({
+          where: tenantFilter,
           select: { id: true, status: true },
         }),
         tx.salesOrder.findMany({
+          where: tenantFilter,
           select: { id: true, baseTotalAmount: true, totalAmount: true, status: true },
         }),
         tx.salesInvoice.findMany({
+          where: tenantFilter,
           select: {
             id: true,
             status: true,
@@ -189,38 +249,47 @@ export class PlatformAdminService {
           },
         }),
         tx.salesPayment.findMany({
+          where: tenantFilter,
           select: { id: true, baseAmount: true, amount: true },
         }),
         tx.posSale.findMany({
+          where: tenantFilter,
           select: { id: true, totalAmount: true, soldAt: true },
         }),
         tx.travelBooking.findMany({
+          where: tenantFilter,
           select: { id: true, totalSellingAmount: true, grossMarginAmount: true, createdAt: true },
         }),
-        tx.product.count(),
-        tx.product.count({ where: { isActive: true } }),
-        tx.warehouse.count({ where: { isActive: true } }),
+        tx.product.count({ where: tenantFilter }),
+        tx.product.count({ where: { ...tenantFilter, isActive: true } }),
+        tx.warehouse.count({ where: { ...tenantFilter, isActive: true } }),
         tx.stockBalance.findMany({
+          where: tenantFilter,
           select: { quantityOnHand: true, quantityReserved: true, averageCost: true },
         }),
-        tx.lowStockAlert.count({ where: { status: LowStockAlertStatus.OPEN } }),
+        tx.lowStockAlert.count({ where: { ...tenantFilter, status: LowStockAlertStatus.OPEN } }),
         tx.journalEntry.findMany({
+          where: tenantFilter,
           select: { id: true, status: true, baseTotalDebit: true, baseTotalCredit: true },
         }),
         tx.arInvoice.findMany({
+          where: tenantFilter,
           select: { id: true, status: true, balanceAmount: true },
         }),
         tx.apBill.findMany({
+          where: tenantFilter,
           select: { id: true, status: true, balanceAmount: true },
         }),
         tx.auditLog.count({
           where: {
+            ...auditScopeWhere,
             outcome: { in: [AuditOutcome.DENIED, AuditOutcome.FAILURE] },
             createdAt: { gte: last24h },
           },
         }),
-        tx.auditLog.count(),
+        tx.auditLog.count({ where: auditScopeWhere }),
         tx.auditLog.findMany({
+          where: auditScopeWhere,
           take: 10,
           orderBy: { createdAt: 'desc' },
           include: {
@@ -452,12 +521,18 @@ export class PlatformAdminService {
     };
   }
 
-  async listTenants(query: PlatformTenantsQueryDto) {
+  private async listTenantsInTx(
+    tx: Prisma.TransactionClient,
+    query: PlatformTenantsQueryDto,
+    actor?: AuthenticatedUser,
+  ) {
     const { page, limit, skip } = resolvePaginationParams(query);
     const search = query.search?.trim();
+    const isDemoScope = Boolean(actor?.isDemo);
 
     const where: Prisma.TenantWhereInput = {
       deletedAt: null,
+      isDemo: isDemoScope,
       ...(query.status ? { status: query.status } : {}),
       ...(query.plan ? { plan: query.plan } : {}),
       ...(search
@@ -470,45 +545,49 @@ export class PlatformAdminService {
         : {}),
     };
 
-    return this.prisma.withSystemContext(async (tx) => {
-      const [items, total, memberships] = await Promise.all([
-        tx.tenant.findMany({
-          where,
-          skip,
-          take: limit,
-          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-          include: {
-            _count: {
-              select: {
-                companies: { where: { deletedAt: null } },
-                branches: { where: { deletedAt: null } },
-                tenantModules: true,
-              },
+    const [items, total] = await Promise.all([
+      tx.tenant.findMany({
+        where,
+        skip,
+        take: limit,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        include: {
+          _count: {
+            select: {
+              companies: { where: { deletedAt: null } },
+              branches: { where: { deletedAt: null } },
+              tenantModules: true,
             },
           },
-        }),
-        tx.tenant.count({ where }),
-        tx.tenantMembership.findMany({
-          where: { status: 'ACTIVE' },
-          select: { tenantId: true },
-        }),
-      ]);
+        },
+      }),
+      tx.tenant.count({ where }),
+    ]);
 
-      const memberCountByTenant = new Map<string, number>();
-      for (const m of memberships) {
-        memberCountByTenant.set(m.tenantId, (memberCountByTenant.get(m.tenantId) ?? 0) + 1);
-      }
-
-      const enriched = items.map((item) => ({
-        ...item,
-        membersCount: memberCountByTenant.get(item.id) ?? 0,
-      }));
-
-      return buildPaginatedResponse(enriched, total, page, limit);
+    const memberships = await tx.tenantMembership.findMany({
+      where: { status: 'ACTIVE', tenantId: { in: items.map((i) => i.id) } },
+      select: { tenantId: true },
     });
+
+    const memberCountByTenant = new Map<string, number>();
+    for (const m of memberships) {
+      memberCountByTenant.set(m.tenantId, (memberCountByTenant.get(m.tenantId) ?? 0) + 1);
+    }
+
+    const enriched = items.map((item) => ({
+      ...item,
+      membersCount: memberCountByTenant.get(item.id) ?? 0,
+    }));
+
+    return buildPaginatedResponse(enriched, total, page, limit);
   }
 
-  async getTenantDetail(tenantId: string) {
+  async listTenants(query: PlatformTenantsQueryDto, actor?: AuthenticatedUser) {
+    return this.prisma.withSystemContext((tx) => this.listTenantsInTx(tx, query, actor));
+  }
+
+  async getTenantDetail(tenantId: string, actor?: AuthenticatedUser) {
+    const isDemoScope = Boolean(actor?.isDemo);
     return this.prisma.withSystemContext(async (tx) => {
       const tenant = await tx.tenant.findFirst({
         where: { id: tenantId, deletedAt: null },
@@ -526,6 +605,13 @@ export class PlatformAdminService {
 
       if (!tenant) {
         throw new NotFoundException(`Tenant ${tenantId} was not found`);
+      }
+      if (Boolean(tenant.isDemo) !== isDemoScope) {
+        throw new ForbiddenException(
+          isDemoScope
+            ? 'Demo platform operator cannot inspect non-demo tenants'
+            : 'Non-demo platform operator cannot inspect demo tenant records',
+        );
       }
 
       const [branchesCount, membershipsCount, auditCount] = await Promise.all([
@@ -556,6 +642,7 @@ export class PlatformAdminService {
       throw new BadRequestException('At least one of status or plan must be provided');
     }
 
+    const isDemoScope = Boolean(actor.isDemo);
     return this.prisma.withSystemContext(async (tx) => {
       const existing = await tx.tenant.findFirst({
         where: { id: tenantId, deletedAt: null },
@@ -563,6 +650,13 @@ export class PlatformAdminService {
 
       if (!existing) {
         throw new NotFoundException(`Tenant ${tenantId} was not found`);
+      }
+      if (Boolean(existing.isDemo) !== isDemoScope) {
+        throw new ForbiddenException(
+          isDemoScope
+            ? 'Demo platform operator cannot modify non-demo tenants'
+            : 'Non-demo platform operator cannot modify demo tenant records',
+        );
       }
 
       const updated = await tx.tenant.update({
@@ -609,16 +703,18 @@ export class PlatformAdminService {
     });
   }
 
-  async getSubscriptions(query: PlatformTenantsQueryDto) {
-    const [paginated, allTenants] = await Promise.all([
-      this.listTenants(query),
-      this.prisma.withSystemContext((tx) =>
+  async getSubscriptions(query: PlatformTenantsQueryDto, actor?: AuthenticatedUser) {
+    const isDemoScope = Boolean(actor?.isDemo);
+    const { paginated, allTenants } = await this.prisma.withSystemContext(async (tx) => {
+      const [paged, tenantsSummary] = await Promise.all([
+        this.listTenantsInTx(tx, query, actor),
         tx.tenant.findMany({
-          where: { deletedAt: null },
+          where: { deletedAt: null, isDemo: isDemoScope },
           select: { plan: true, status: true },
         }),
-      ),
-    ]);
+      ]);
+      return { paginated: paged, allTenants: tenantsSummary };
+    });
 
     const byPlan: Record<SubscriptionPlan, { total: number; active: number; trial: number; suspended: number }> = {
       STARTER: { total: 0, active: 0, trial: 0, suspended: 0 },
@@ -641,13 +737,15 @@ export class PlatformAdminService {
     };
   }
 
-  async listUsers(query: PlatformUsersQueryDto) {
+  async listUsers(query: PlatformUsersQueryDto, actor?: AuthenticatedUser) {
     const { page, limit, skip } = resolvePaginationParams(query);
     const search = query.search?.trim();
     const now = new Date();
+    const isDemoScope = Boolean(actor?.isDemo);
 
     const where: Prisma.UserWhereInput = {
       deletedAt: null,
+      isDemo: isDemoScope,
       ...(query.status ? { status: query.status } : {}),
       ...(query.isPlatformOperator !== undefined
         ? { isPlatformOperator: query.isPlatformOperator === 'true' }
@@ -665,7 +763,7 @@ export class PlatformAdminService {
     };
 
     return this.prisma.withSystemContext(async (tx) => {
-      const [rows, total, memberships, activeSessions] = await Promise.all([
+      const [rows, total] = await Promise.all([
         tx.user.findMany({
           where,
           skip,
@@ -680,6 +778,7 @@ export class PlatformAdminService {
             phone: true,
             status: true,
             isPlatformOperator: true,
+            isDemo: true,
             emailVerifiedAt: true,
             failedLoginCount: true,
             lockedUntil: true,
@@ -689,12 +788,16 @@ export class PlatformAdminService {
           },
         }),
         tx.user.count({ where }),
+      ]);
+
+      const rowUserIds = rows.map((r) => r.id);
+      const [memberships, activeSessions] = await Promise.all([
         tx.tenantMembership.findMany({
-          where: { status: 'ACTIVE' },
+          where: { status: 'ACTIVE', userId: { in: rowUserIds } },
           select: { userId: true, tenantId: true },
         }),
         tx.userSession.findMany({
-          where: { revokedAt: null, expiresAt: { gt: now } },
+          where: { revokedAt: null, expiresAt: { gt: now }, userId: { in: rowUserIds } },
           select: { userId: true },
         }),
       ]);
@@ -720,38 +823,43 @@ export class PlatformAdminService {
     });
   }
 
-  async listAdministrators() {
+  async listAdministrators(actor?: AuthenticatedUser) {
     const now = new Date();
+    const isDemoScope = Boolean(actor?.isDemo);
     return this.prisma.withSystemContext(async (tx) => {
-      const [admins, activeSessions, recentAdminAudit] = await Promise.all([
-        tx.user.findMany({
-          where: { deletedAt: null, isPlatformOperator: true },
-          orderBy: [{ createdAt: 'asc' }],
-          select: {
-            id: true,
-            email: true,
-            firstName: true,
-            lastName: true,
-            displayName: true,
-            status: true,
-            isPlatformOperator: true,
-            emailVerifiedAt: true,
-            lastLoginAt: true,
-            createdAt: true,
-          },
-        }),
+      const admins = await tx.user.findMany({
+        where: { deletedAt: null, isPlatformOperator: true, isDemo: isDemoScope },
+        orderBy: [{ createdAt: 'asc' }],
+        select: {
+          id: true,
+          email: true,
+          firstName: true,
+          lastName: true,
+          displayName: true,
+          status: true,
+          isPlatformOperator: true,
+          isDemo: true,
+          emailVerifiedAt: true,
+          lastLoginAt: true,
+          createdAt: true,
+        },
+      });
+      const adminIds = admins.map((a) => a.id);
+      const [activeSessions, recentAdminAudit] = await Promise.all([
         tx.userSession.findMany({
-          where: { revokedAt: null, expiresAt: { gt: now } },
+          where: { revokedAt: null, expiresAt: { gt: now }, userId: { in: adminIds } },
           select: { userId: true },
         }),
         tx.auditLog.findMany({
           where: {
+            actorUserId: { in: adminIds },
             action: {
               in: [
                 'PLATFORM_OPERATOR_BOOTSTRAPPED',
                 'PLATFORM_OPERATOR_GRANTED',
                 'PLATFORM_OPERATOR_REVOKED',
                 'SYSTEM_OPERATOR_ACCESS_DENIED',
+                'AUTH_DEMO_LOGIN_SUCCESS',
               ],
             },
           },
@@ -789,6 +897,7 @@ export class PlatformAdminService {
       throw new ForbiddenException('Platform administrators cannot suspend their own account');
     }
 
+    const isDemoScope = Boolean(actor.isDemo);
     return this.prisma.withSystemContext(async (tx) => {
       const target = await tx.user.findFirst({
         where: { id: userId, deletedAt: null },
@@ -797,11 +906,19 @@ export class PlatformAdminService {
           email: true,
           status: true,
           isPlatformOperator: true,
+          isDemo: true,
         },
       });
 
       if (!target) {
         throw new NotFoundException(`User ${userId} was not found`);
+      }
+      if (Boolean(target.isDemo) !== isDemoScope) {
+        throw new ForbiddenException(
+          isDemoScope
+            ? 'Demo platform operator cannot modify non-demo user accounts'
+            : 'Non-demo platform operator cannot modify demo user accounts',
+        );
       }
 
       if (target.isPlatformOperator && dto.status === UserStatus.SUSPENDED) {
@@ -809,6 +926,7 @@ export class PlatformAdminService {
           where: {
             deletedAt: null,
             isPlatformOperator: true,
+            isDemo: isDemoScope,
             status: UserStatus.ACTIVE,
           },
         });
@@ -890,6 +1008,7 @@ export class PlatformAdminService {
       );
     }
 
+    const isDemoScope = Boolean(actor.isDemo);
     return this.prisma.withSystemContext(async (tx) => {
       const target = await tx.user.findFirst({
         where: { id: userId, deletedAt: null },
@@ -900,11 +1019,19 @@ export class PlatformAdminService {
           status: true,
           emailVerifiedAt: true,
           isPlatformOperator: true,
+          isDemo: true,
         },
       });
 
       if (!target) {
         throw new NotFoundException(`User ${userId} was not found`);
+      }
+      if (Boolean(target.isDemo) !== isDemoScope) {
+        throw new ForbiddenException(
+          isDemoScope
+            ? 'Demo platform operator cannot modify non-demo user privileges'
+            : 'Non-demo platform operator cannot modify demo user privileges',
+        );
       }
 
       if (dto.isPlatformOperator) {
@@ -918,6 +1045,7 @@ export class PlatformAdminService {
           where: {
             deletedAt: null,
             isPlatformOperator: true,
+            isDemo: isDemoScope,
             status: UserStatus.ACTIVE,
           },
         });
@@ -988,13 +1116,21 @@ export class PlatformAdminService {
     actor: AuthenticatedUser,
     meta: RequestClientMeta,
   ) {
+    const isDemoScope = Boolean(actor.isDemo);
     return this.prisma.withSystemContext(async (tx) => {
       const target = await tx.user.findFirst({
         where: { id: userId, deletedAt: null },
-        select: { id: true, email: true },
+        select: { id: true, email: true, isDemo: true },
       });
       if (!target) {
         throw new NotFoundException(`User ${userId} was not found`);
+      }
+      if (Boolean(target.isDemo) !== isDemoScope) {
+        throw new ForbiddenException(
+          isDemoScope
+            ? 'Demo platform operator cannot revoke non-demo user sessions'
+            : 'Non-demo platform operator cannot revoke demo user sessions',
+        );
       }
 
       const now = new Date();
@@ -1042,19 +1178,17 @@ export class PlatformAdminService {
     });
   }
 
-  async getSalesAndRevenue(query: PlatformTenantFilterQueryDto) {
+  async getSalesAndRevenue(query: PlatformTenantFilterQueryDto, actor?: AuthenticatedUser) {
     const { page, limit, skip } = resolvePaginationParams(query);
     const now = new Date();
+    const isDemoScope = Boolean(actor?.isDemo);
 
     return this.prisma.withSystemContext(async (tx) => {
-      const filter = query.tenantId ? { tenantId: query.tenantId } : {};
+      const { tenants, tenantIds } = await this.resolveScopedTenants(tx, isDemoScope, query.tenantId);
+      const filter = { tenantId: { in: tenantIds } };
 
-      const [tenants, orders, allInvoices, invoicesPage, invoicesTotal, payments, posSales, travelBookings] =
+      const [orders, allInvoices, invoicesPage, invoicesTotal, payments, posSales, travelBookings] =
         await Promise.all([
-          tx.tenant.findMany({
-            where: { deletedAt: null },
-            select: { id: true, name: true, slug: true, defaultCurrency: true },
-          }),
           tx.salesOrder.findMany({
             where: filter,
             select: {
@@ -1209,14 +1343,15 @@ export class PlatformAdminService {
     });
   }
 
-  async getInventoryOverview(query: PlatformTenantFilterQueryDto) {
+  async getInventoryOverview(query: PlatformTenantFilterQueryDto, actor?: AuthenticatedUser) {
     const { page, limit, skip } = resolvePaginationParams(query);
     const search = query.search?.trim().toLowerCase();
+    const isDemoScope = Boolean(actor?.isDemo);
 
     return this.prisma.withSystemContext(async (tx) => {
-      const filter = query.tenantId ? { tenantId: query.tenantId } : {};
+      const { tenants, tenantIds } = await this.resolveScopedTenants(tx, isDemoScope, query.tenantId);
+      const filter = { tenantId: { in: tenantIds } };
       const [
-        tenants,
         productsCount,
         activeProductsCount,
         warehousesCount,
@@ -1225,10 +1360,6 @@ export class PlatformAdminService {
         balancesTotal,
         openAlerts,
       ] = await Promise.all([
-        tx.tenant.findMany({
-          where: { deletedAt: null },
-          select: { id: true, name: true, slug: true },
-        }),
         tx.product.count({ where: filter }),
         tx.product.count({ where: { ...filter, isActive: true } }),
         tx.warehouse.count({ where: { ...filter, isActive: true } }),
@@ -1310,18 +1441,16 @@ export class PlatformAdminService {
     });
   }
 
-  async getAccountingOverview(query: PlatformTenantFilterQueryDto) {
+  async getAccountingOverview(query: PlatformTenantFilterQueryDto, actor?: AuthenticatedUser) {
     const { page, limit, skip } = resolvePaginationParams(query);
+    const isDemoScope = Boolean(actor?.isDemo);
 
     return this.prisma.withSystemContext(async (tx) => {
-      const filter = query.tenantId ? { tenantId: query.tenantId } : {};
+      const { tenants, tenantIds } = await this.resolveScopedTenants(tx, isDemoScope, query.tenantId);
+      const filter = { tenantId: { in: tenantIds } };
 
-      const [tenants, allJournals, journalsPage, journalsTotal, arInvoices, apBills, payments] =
+      const [allJournals, journalsPage, journalsTotal, arInvoices, apBills, payments] =
         await Promise.all([
-          tx.tenant.findMany({
-            where: { deletedAt: null },
-            select: { id: true, name: true, slug: true },
-          }),
           tx.journalEntry.findMany({
             where: filter,
             select: { status: true, baseTotalDebit: true, baseTotalCredit: true },
@@ -1395,20 +1524,19 @@ export class PlatformAdminService {
     });
   }
 
-  async listModulesOverview(query: PlatformModulesQueryDto) {
+  async listModulesOverview(query: PlatformModulesQueryDto, actor?: AuthenticatedUser) {
     const { page, limit, skip } = resolvePaginationParams(query);
+    const isDemoScope = Boolean(actor?.isDemo);
 
     return this.prisma.withSystemContext(async (tx) => {
-      const [catalog, allInstalls, tenants] = await Promise.all([
+      const { tenants, tenantIds } = await this.resolveScopedTenants(tx, isDemoScope, query.tenantId);
+      const [catalog, allInstalls] = await Promise.all([
         tx.businessModule.findMany({
           orderBy: [{ isCore: 'desc' }, { category: 'asc' }, { key: 'asc' }],
         }),
         tx.tenantModule.findMany({
+          where: { tenantId: { in: tenantIds } },
           include: { module: true },
-        }),
-        tx.tenant.findMany({
-          where: { deletedAt: null },
-          select: { id: true, name: true, slug: true, plan: true, status: true },
         }),
       ]);
 
@@ -1462,6 +1590,11 @@ export class PlatformAdminService {
     dto: UpdateCatalogModuleDto,
     meta: RequestClientMeta,
   ) {
+    if (actor.isDemo) {
+      throw new ForbiddenException(
+        'Demo platform operator cannot modify the global platform module catalog',
+      );
+    }
     return this.prisma.withSystemContext(async (tx) => {
       const mod = await tx.businessModule.findUnique({ where: { key: moduleKey } });
       if (!mod) {
@@ -1510,14 +1643,25 @@ export class PlatformAdminService {
     dto: UpsertPlatformTenantModuleDto,
     meta: RequestClientMeta,
   ) {
+    const isDemoScope = Boolean(actor.isDemo);
     return this.prisma.withSystemContext(async (tx) => {
       const [tenant, mod] = await Promise.all([
-        tx.tenant.findFirst({ where: { id: tenantId, deletedAt: null }, select: { id: true, name: true } }),
+        tx.tenant.findFirst({
+          where: { id: tenantId, deletedAt: null },
+          select: { id: true, name: true, isDemo: true },
+        }),
         tx.businessModule.findUnique({ where: { key: dto.moduleKey } }),
       ]);
 
       if (!tenant) {
         throw new NotFoundException(`Tenant ${tenantId} was not found`);
+      }
+      if (Boolean(tenant.isDemo) !== isDemoScope) {
+        throw new ForbiddenException(
+          isDemoScope
+            ? 'Demo platform operator cannot modify non-demo tenant module entitlements'
+            : 'Non-demo platform operator cannot modify demo tenant module entitlements',
+        );
       }
       if (!mod) {
         throw new NotFoundException(`Business module '${dto.moduleKey}' was not found`);
@@ -1616,28 +1760,47 @@ export class PlatformAdminService {
     });
   }
 
-  async listAuditLogs(query: PlatformAuditQueryDto) {
+  async listAuditLogs(query: PlatformAuditQueryDto, actor?: AuthenticatedUser) {
     const { page, limit, skip } = resolvePaginationParams(query);
     const search = query.search?.trim();
-
-    const where: Prisma.AuditLogWhereInput = {
-      ...(query.tenantId ? { tenantId: query.tenantId } : {}),
-      ...(query.actorUserId ? { actorUserId: query.actorUserId } : {}),
-      ...(query.action ? { action: { contains: query.action, mode: 'insensitive' } } : {}),
-      ...(query.outcome ? { outcome: query.outcome } : {}),
-      ...(search
-        ? {
-            OR: [
-              { action: { contains: search, mode: 'insensitive' } },
-              { resourceType: { contains: search, mode: 'insensitive' } },
-              { resourceId: { contains: search, mode: 'insensitive' } },
-            ],
-          }
-        : {}),
-    };
+    const isDemoScope = Boolean(actor?.isDemo);
 
     return this.prisma.withSystemContext(async (tx) => {
-      const [items, total, tenants] = await Promise.all([
+      const [{ tenants, tenantIds }, scopedUsers] = await Promise.all([
+        this.resolveScopedTenants(tx, isDemoScope, query.tenantId),
+        tx.user.findMany({
+          where: { deletedAt: null, isDemo: isDemoScope },
+          select: { id: true },
+        }),
+      ]);
+      const scopedUserIds = scopedUsers.map((u) => u.id);
+
+      const where: Prisma.AuditLogWhereInput = {
+        AND: [
+          {
+            OR: [
+              { tenantId: { in: tenantIds } },
+              ...(query.tenantId ? [] : [{ actorUserId: { in: scopedUserIds } }]),
+            ],
+          },
+          ...(query.actorUserId ? [{ actorUserId: query.actorUserId }] : []),
+          ...(query.action ? [{ action: { contains: query.action, mode: 'insensitive' as const } }] : []),
+          ...(query.outcome ? [{ outcome: query.outcome }] : []),
+          ...(search
+            ? [
+                {
+                  OR: [
+                    { action: { contains: search, mode: 'insensitive' as const } },
+                    { resourceType: { contains: search, mode: 'insensitive' as const } },
+                    { resourceId: { contains: search, mode: 'insensitive' as const } },
+                  ],
+                },
+              ]
+            : []),
+        ],
+      };
+
+      const [items, total] = await Promise.all([
         tx.auditLog.findMany({
           where,
           skip,
@@ -1648,10 +1811,6 @@ export class PlatformAdminService {
           },
         }),
         tx.auditLog.count({ where }),
-        tx.tenant.findMany({
-          where: { deletedAt: null },
-          select: { id: true, name: true, slug: true },
-        }),
       ]);
 
       const tenantMap = new Map(tenants.map((t) => [t.id, t]));
@@ -1664,12 +1823,25 @@ export class PlatformAdminService {
     });
   }
 
-  async getSecuritySummary(query: PaginationQueryDto) {
+  async getSecuritySummary(query: PaginationQueryDto, actor?: AuthenticatedUser) {
     const { page, limit, skip } = resolvePaginationParams(query);
     const now = new Date();
     const last24h = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    const isDemoScope = Boolean(actor?.isDemo);
 
     return this.prisma.withSystemContext(async (tx) => {
+      const [{ tenantIds }, scopedUsers] = await Promise.all([
+        this.resolveScopedTenants(tx, isDemoScope),
+        tx.user.findMany({
+          where: { deletedAt: null, isDemo: isDemoScope },
+          select: { id: true },
+        }),
+      ]);
+      const scopedUserIds = scopedUsers.map((u) => u.id);
+      const auditScopeWhere: Prisma.AuditLogWhereInput = {
+        OR: [{ tenantId: { in: tenantIds } }, { actorUserId: { in: scopedUserIds } }],
+      };
+
       const [
         activeSessions,
         totalActiveSessions,
@@ -1678,7 +1850,7 @@ export class PlatformAdminService {
         deniedRecentEvents,
       ] = await Promise.all([
         tx.userSession.findMany({
-          where: { revokedAt: null, expiresAt: { gt: now } },
+          where: { userId: { in: scopedUserIds }, revokedAt: null, expiresAt: { gt: now } },
           skip,
           take: limit,
           orderBy: { lastActivityAt: 'desc' },
@@ -1689,17 +1861,19 @@ export class PlatformAdminService {
                 email: true,
                 displayName: true,
                 isPlatformOperator: true,
+                isDemo: true,
                 status: true,
               },
             },
           },
         }),
         tx.userSession.count({
-          where: { revokedAt: null, expiresAt: { gt: now } },
+          where: { userId: { in: scopedUserIds }, revokedAt: null, expiresAt: { gt: now } },
         }),
         tx.user.findMany({
           where: {
             deletedAt: null,
+            isDemo: isDemoScope,
             OR: [
               { status: UserStatus.LOCKED },
               { status: UserStatus.SUSPENDED },
@@ -1721,12 +1895,16 @@ export class PlatformAdminService {
         }),
         tx.auditLog.count({
           where: {
+            ...auditScopeWhere,
             outcome: { in: [AuditOutcome.DENIED, AuditOutcome.FAILURE] },
             createdAt: { gte: last24h },
           },
         }),
         tx.auditLog.findMany({
-          where: { outcome: { in: [AuditOutcome.DENIED, AuditOutcome.FAILURE] } },
+          where: {
+            ...auditScopeWhere,
+            outcome: { in: [AuditOutcome.DENIED, AuditOutcome.FAILURE] },
+          },
           take: 15,
           orderBy: { createdAt: 'desc' },
           include: {
@@ -1757,15 +1935,23 @@ export class PlatformAdminService {
       throw new BadRequestException('Use sign out (/logout) to end your current session');
     }
 
+    const isDemoScope = Boolean(actor.isDemo);
     return this.prisma.withSystemContext(async (tx) => {
       const session = await tx.userSession.findUnique({
         where: { id: sessionId },
         include: {
-          user: { select: { id: true, email: true } },
+          user: { select: { id: true, email: true, isDemo: true } },
         },
       });
       if (!session) {
         throw new NotFoundException(`Session ${sessionId} was not found`);
+      }
+      if (Boolean(session.user?.isDemo) !== isDemoScope) {
+        throw new ForbiddenException(
+          isDemoScope
+            ? 'Demo platform operator cannot revoke non-demo user sessions'
+            : 'Non-demo platform operator cannot revoke demo user sessions',
+        );
       }
 
       if (!session.revokedAt) {
@@ -1801,7 +1987,7 @@ export class PlatformAdminService {
     });
   }
 
-  async getSystemMonitoring() {
+  async getSystemMonitoring(_actor?: AuthenticatedUser) {
     const dbStart = Date.now();
     const dbHealthy = await this.prisma.ping().catch(() => false);
     const dbLatencyMs = Date.now() - dbStart;
@@ -1832,8 +2018,13 @@ export class PlatformAdminService {
     };
   }
 
-  async getGlobalSettings() {
-    const aiPoliciesCount = await this.prisma.withSystemContext((tx) => tx.aiUsagePolicy.count());
+  async getGlobalSettings(actor?: AuthenticatedUser) {
+    const isDemoScope = Boolean(actor?.isDemo);
+    const demoEval = this.appConfig.evaluateDemoAuth();
+    const aiPoliciesCount = await this.prisma.withSystemContext(async (tx) => {
+      const { tenantIds } = await this.resolveScopedTenants(tx, isDemoScope);
+      return tx.aiUsagePolicy.count({ where: { tenantId: { in: tenantIds } } });
+    });
 
     return {
       application: {
@@ -1860,6 +2051,9 @@ export class PlatformAdminService {
         googleOAuthConfigured: Boolean(
           this.appConfig.googleClientId && this.appConfig.googleClientSecret,
         ),
+        demoAuthEnabled: demoEval.enabled,
+        demoOperatorSession: isDemoScope,
+        demoEnvironment: demoEval.environment,
       },
       runtime: {
         workerEnabled: this.appConfig.workerEnabled,

@@ -1012,3 +1012,448 @@ export async function executeEmergencyAccessPost(
     setCookies: buildAuthSessionCookies(req, refreshToken, refreshExpiresAt, csrfToken),
   };
 }
+
+export interface WebDemoAuthEvaluation {
+  enabled: boolean;
+  environment: 'local-development' | 'test' | 'vercel-preview' | 'disabled';
+  reasonCode:
+    | 'ok'
+    | 'demo_auth_disabled'
+    | 'demo_auth_blocked_in_production'
+    | 'demo_auth_unsupported_environment';
+}
+
+export function evaluateWebDemoAuthEnvironment(
+  env: Record<string, string | undefined> = process.env,
+): WebDemoAuthEvaluation {
+  const rawEnabled = (env.DEMO_AUTH_ENABLED ?? '').trim().toLowerCase();
+  if (rawEnabled !== 'true') {
+    return {
+      enabled: false,
+      environment: 'disabled',
+      reasonCode: 'demo_auth_disabled',
+    };
+  }
+
+  const rawVercel = (env.VERCEL ?? '').trim().toLowerCase();
+  const isVercel = Boolean(rawVercel && rawVercel !== '0' && rawVercel !== 'false');
+  const vercelEnv = (env.VERCEL_ENV ?? '').trim().toLowerCase();
+  const nodeEnv = (env.NODE_ENV ?? '').trim().toLowerCase();
+
+  if (isVercel) {
+    if (vercelEnv === 'preview' || vercelEnv === 'development') {
+      return {
+        enabled: true,
+        environment: 'vercel-preview',
+        reasonCode: 'ok',
+      };
+    }
+    if (vercelEnv === 'production') {
+      return {
+        enabled: false,
+        environment: 'disabled',
+        reasonCode: 'demo_auth_blocked_in_production',
+      };
+    }
+    return {
+      enabled: false,
+      environment: 'disabled',
+      reasonCode: 'demo_auth_unsupported_environment',
+    };
+  }
+
+  if (nodeEnv === 'development') {
+    return {
+      enabled: true,
+      environment: 'local-development',
+      reasonCode: 'ok',
+    };
+  }
+
+  if (nodeEnv === 'test') {
+    return {
+      enabled: true,
+      environment: 'test',
+      reasonCode: 'ok',
+    };
+  }
+
+  if (nodeEnv === 'production') {
+    return {
+      enabled: false,
+      environment: 'disabled',
+      reasonCode: 'demo_auth_blocked_in_production',
+    };
+  }
+
+  return {
+    enabled: false,
+    environment: 'disabled',
+    reasonCode: 'demo_auth_unsupported_environment',
+  };
+}
+
+export async function executeDemoStatusGet(
+  req: Request,
+  fetchImpl: typeof fetch = fetch,
+  env: Record<string, string | undefined> = process.env,
+): Promise<BffJsonResult> {
+  const requestId = getOrCreateRequestId(req);
+  const envCheck = evaluateWebDemoAuthEnvironment(env);
+
+  if (!envCheck.enabled) {
+    return {
+      status: 200,
+      body: {
+        success: true,
+        data: {
+          enabled: false,
+          environment: 'disabled',
+          reasonCode: envCheck.reasonCode,
+          accounts: [],
+        },
+      },
+      headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+      setCookies: [],
+    };
+  }
+
+  try {
+    const upstream = await fetchImpl(buildServerApiUrl('/api/v1/auth/demo/status'), {
+      method: 'GET',
+      headers: buildForwardClientHeaders(req, requestId),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(10_000),
+    });
+
+    const payload = (await upstream.json().catch(() => null)) as {
+      success?: boolean;
+      data?: Record<string, unknown>;
+    } | null;
+
+    if (!upstream.ok || !payload?.success || !payload.data) {
+      return {
+        status: 200,
+        body: {
+          success: true,
+          data: {
+            enabled: false,
+            environment: envCheck.environment,
+            apiReachable: upstream.ok,
+            accounts: [],
+          },
+        },
+        headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+        setCookies: [],
+      };
+    }
+
+    return {
+      status: 200,
+      body: {
+        success: true,
+        data: {
+          ...payload.data,
+          apiReachable: true,
+        },
+      },
+      headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+      setCookies: [],
+    };
+  } catch {
+    return {
+      status: 200,
+      body: {
+        success: true,
+        data: {
+          enabled: false,
+          environment: envCheck.environment,
+          apiReachable: false,
+          accounts: [],
+        },
+      },
+      headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+      setCookies: [],
+    };
+  }
+}
+
+export async function executeDemoLoginPost(
+  req: Request,
+  fetchImpl: typeof fetch = fetch,
+  env: Record<string, string | undefined> = process.env,
+): Promise<BffJsonResult> {
+  const requestId = getOrCreateRequestId(req);
+  const route = '/api/auth/demo/login';
+
+  const originCheck = assertSameOriginRequest(req);
+  if (!originCheck.ok) {
+    logBffAuthEvent({ requestId, route, status: 403, errorCode: 'cross_origin_rejected' });
+    return {
+      status: 403,
+      body: {
+        success: false,
+        error: { code: 'FORBIDDEN', message: originCheck.message, statusCode: 403 },
+      },
+      headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+      setCookies: [],
+    };
+  }
+
+  const envCheck = evaluateWebDemoAuthEnvironment(env);
+  if (!envCheck.enabled) {
+    logBffAuthEvent({ requestId, route, status: 403, errorCode: envCheck.reasonCode });
+    return {
+      status: 403,
+      body: {
+        success: false,
+        error: {
+          code: 'DEMO_AUTH_DISABLED',
+          message:
+            'Demo login is disabled. Enable DEMO_AUTH_ENABLED=true in a Vercel Preview or local development environment.',
+          statusCode: 403,
+        },
+      },
+      headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+      setCookies: [],
+    };
+  }
+
+  let parsedBody: Record<string, unknown> | null = null;
+  try {
+    const raw: unknown = await req.json();
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      parsedBody = raw as Record<string, unknown>;
+    }
+  } catch {
+    parsedBody = null;
+  }
+
+  const accountType =
+    parsedBody?.accountType === 'PLATFORM_ADMIN'
+      ? 'PLATFORM_ADMIN'
+      : parsedBody?.accountType === 'WORKSPACE_ADMIN'
+        ? 'WORKSPACE_ADMIN'
+        : null;
+  if (!accountType) {
+    return {
+      status: 400,
+      body: {
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'accountType must be WORKSPACE_ADMIN or PLATFORM_ADMIN',
+          statusCode: 400,
+        },
+      },
+      headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+      setCookies: [],
+    };
+  }
+
+  let upstream: Response;
+  try {
+    upstream = await fetchImpl(buildServerApiUrl('/api/v1/auth/demo/login'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...buildForwardClientHeaders(req, requestId),
+      },
+      body: JSON.stringify({
+        accountType,
+        resetBeforeLogin: Boolean(parsedBody?.resetBeforeLogin),
+        deviceType: typeof parsedBody?.deviceType === 'string' ? parsedBody.deviceType : 'WEB',
+        ...(typeof parsedBody?.deviceName === 'string' && parsedBody.deviceName.trim()
+          ? { deviceName: parsedBody.deviceName.trim().slice(0, 120) }
+          : {}),
+      }),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch {
+    logBffAuthEvent({ requestId, route, status: 503, errorCode: 'service_unavailable' });
+    return {
+      status: 503,
+      body: {
+        success: false,
+        error: {
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Authentication service is temporarily unreachable',
+          statusCode: 503,
+        },
+      },
+      headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+      setCookies: [],
+    };
+  }
+
+  const payload = (await upstream.json().catch(() => null)) as {
+    success?: boolean;
+    data?: Record<string, unknown>;
+    error?: { code?: string; message?: string; statusCode?: number };
+  } | null;
+
+  if (!upstream.ok || !payload?.success || !payload.data) {
+    const status = upstream.status || 403;
+    const errorCode =
+      typeof payload?.error?.code === 'string' ? payload.error.code.toLowerCase() : `http_${status}`;
+    logBffAuthEvent({ requestId, route, status, errorCode });
+    return {
+      status,
+      body: payload ?? {
+        success: false,
+        error: {
+          code: 'DEMO_LOGIN_FAILED',
+          message: `Demo login failed (HTTP ${status})`,
+          statusCode: status,
+        },
+      },
+      headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+      setCookies: [],
+    };
+  }
+
+  const authData = payload.data;
+  const refreshToken = typeof authData.refreshToken === 'string' ? authData.refreshToken : '';
+  const refreshExpiresAt =
+    typeof authData.refreshExpiresAt === 'string'
+      ? authData.refreshExpiresAt
+      : new Date(Date.now() + 604800_000).toISOString();
+
+  if (!refreshToken) {
+    logBffAuthEvent({ requestId, route, status: 502, errorCode: 'invalid_session_payload' });
+    return {
+      status: 502,
+      body: {
+        success: false,
+        error: {
+          code: 'BAD_GATEWAY',
+          message: 'Upstream demo authentication response missing refresh token',
+          statusCode: 502,
+        },
+      },
+      headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+      setCookies: [],
+    };
+  }
+
+  const csrfToken = generateCsrfToken();
+  logBffAuthEvent({ requestId, route, status: 200, errorCode: null });
+
+  return {
+    status: 200,
+    body: {
+      ...payload,
+      csrfToken,
+      data: sanitizeAuthPayloadForBrowser(authData),
+    },
+    headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+    setCookies: buildAuthSessionCookies(req, refreshToken, refreshExpiresAt, csrfToken),
+  };
+}
+
+export async function executeDemoResetPost(
+  req: Request,
+  fetchImpl: typeof fetch = fetch,
+  env: Record<string, string | undefined> = process.env,
+): Promise<BffJsonResult> {
+  const requestId = getOrCreateRequestId(req);
+  const route = '/api/auth/demo/reset';
+
+  const csrfCheck = validateDoubleSubmitCsrf(req);
+  if (!csrfCheck.ok) {
+    logBffAuthEvent({ requestId, route, status: 403, errorCode: 'csrf_invalid' });
+    return {
+      status: 403,
+      body: {
+        success: false,
+        error: { code: 'CSRF_INVALID', message: csrfCheck.message, statusCode: 403 },
+      },
+      headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+      setCookies: [],
+    };
+  }
+
+  const envCheck = evaluateWebDemoAuthEnvironment(env);
+  if (!envCheck.enabled) {
+    logBffAuthEvent({ requestId, route, status: 403, errorCode: envCheck.reasonCode });
+    return {
+      status: 403,
+      body: {
+        success: false,
+        error: {
+          code: 'DEMO_AUTH_DISABLED',
+          message: 'Demo reset is disabled outside active demo preview environments.',
+          statusCode: 403,
+        },
+      },
+      headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+      setCookies: [],
+    };
+  }
+
+  const authHeader = req.headers.get('authorization')?.trim() ?? '';
+  if (!authHeader.startsWith('Bearer ')) {
+    return {
+      status: 401,
+      body: {
+        success: false,
+        error: { code: 'UNAUTHORIZED', message: 'Authentication required', statusCode: 401 },
+      },
+      headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+      setCookies: [],
+    };
+  }
+
+  try {
+    const upstream = await fetchImpl(buildServerApiUrl('/api/v1/auth/demo/reset'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: authHeader,
+        ...buildForwardClientHeaders(req, requestId),
+      },
+      body: JSON.stringify({}),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(30_000),
+    });
+
+    const payload = (await upstream.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!upstream.ok || !payload) {
+      const status = upstream.status || 502;
+      logBffAuthEvent({ requestId, route, status, errorCode: `http_${status}` });
+      return {
+        status,
+        body: payload ?? {
+          success: false,
+          error: { code: 'DEMO_RESET_FAILED', message: 'Failed to reset demo workspace', statusCode: status },
+        },
+        headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+        setCookies: [],
+      };
+    }
+
+    logBffAuthEvent({ requestId, route, status: 200, errorCode: null });
+    return {
+      status: 200,
+      body: payload,
+      headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+      setCookies: [],
+    };
+  } catch {
+    logBffAuthEvent({ requestId, route, status: 503, errorCode: 'service_unavailable' });
+    return {
+      status: 503,
+      body: {
+        success: false,
+        error: {
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Demo reset service is temporarily unreachable',
+          statusCode: 503,
+        },
+      },
+      headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+      setCookies: [],
+    };
+  }
+}

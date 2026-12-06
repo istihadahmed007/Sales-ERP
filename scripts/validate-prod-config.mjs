@@ -373,6 +373,15 @@ export function validateProductionEnv(env, options = {}) {
     );
   }
 
+  const demoAuthEnabled = (env.DEMO_AUTH_ENABLED ?? 'false').trim().toLowerCase() === 'true';
+  recordCheck(
+    'DEMO_AUTH',
+    !demoAuthEnabled,
+    demoAuthEnabled
+      ? 'DEMO_AUTH_ENABLED=true is forbidden in production'
+      : 'disabled (DEMO_AUTH_ENABLED=false)',
+  );
+
   if (options.baseComposeContent !== undefined && options.prodComposeContent !== undefined) {
     const composeErrs = auditComposePrecedence(
       options.baseComposeContent,

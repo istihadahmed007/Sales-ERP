@@ -21,6 +21,7 @@ import {
 import Link from 'next/link';
 import { usePathname, useSearchParams } from 'next/navigation';
 import React, { useState } from 'react';
+import { DemoModeBanner } from '../auth/demo-mode-banner';
 import { useAdminAuth } from './admin-auth-context';
 
 interface NavGroup {
@@ -158,8 +159,28 @@ export function AdminShell({
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const currentSection = searchParams?.get('section') || undefined;
-  const { operatorProfile, logout } = useAdminAuth();
+  const { operatorProfile, session, demoResetEpoch, resetDemoWorkspace, logout } = useAdminAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [resettingDemo, setResettingDemo] = useState(false);
+  const [demoNotice, setDemoNotice] = useState<string | null>(null);
+  const isDemoSession = Boolean(
+    operatorProfile?.demoMode || operatorProfile?.operator.isDemo || session?.user.isDemo,
+  );
+
+  async function handleResetDemo() {
+    setResettingDemo(true);
+    setDemoNotice(null);
+    try {
+      const res = await resetDemoWorkspace();
+      if (res.ok) {
+        setDemoNotice('Demo sandbox restored cleanly.');
+      } else {
+        setDemoNotice(res.message);
+      }
+    } finally {
+      setResettingDemo(false);
+    }
+  }
 
   const isNavItemActive = (item: NavGroup['items'][number]) => {
     if (pathname !== item.matchPath) return false;
@@ -175,8 +196,17 @@ export function AdminShell({
             <ShieldCheck className="h-4 w-4" />
           </div>
           <div>
-            <p className="text-sm font-semibold tracking-tight text-white">SalesFlow Admin</p>
-            <p className="text-[10px] font-medium text-teal-400">Platform Super Admin</p>
+            <div className="flex items-center gap-1.5">
+              <p className="text-sm font-semibold tracking-tight text-white">SalesFlow Admin</p>
+              {isDemoSession && (
+                <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[9px] font-bold text-slate-950 uppercase">
+                  DEMO
+                </span>
+              )}
+            </div>
+            <p className="text-[10px] font-medium text-teal-400">
+              {isDemoSession ? 'Demo Platform Super Admin' : 'Platform Super Admin'}
+            </p>
           </div>
         </Link>
         <button
@@ -296,7 +326,21 @@ export function AdminShell({
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6">{children}</main>
+        <main className="mx-auto w-full max-w-7xl flex-1 space-y-5 p-4 sm:p-6">
+          {isDemoSession && (
+            <DemoModeBanner
+              variant="admin"
+              userEmail={operatorProfile?.operator.email || session?.user.email || ''}
+              userDisplayName={
+                operatorProfile?.operator.displayName || session?.user.displayName || 'Demo Admin'
+              }
+              resetting={resettingDemo}
+              resetMessage={demoNotice}
+              onResetDemo={() => void handleResetDemo()}
+            />
+          )}
+          <div key={demoResetEpoch}>{children}</div>
+        </main>
       </div>
     </div>
   );

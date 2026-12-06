@@ -66,27 +66,39 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   async withRlsContext<T>(
     ctx: RlsExecutionContext,
     fn: (tx: Prisma.TransactionClient) => Promise<T>,
+    options?: { maxWait?: number; timeout?: number },
   ): Promise<T> {
-    return this.$transaction(async (tx) => {
-      if (this.appConfig.rlsEnabled) {
-        await tx.$executeRawUnsafe('SET LOCAL ROLE salesflow_app');
-        await tx.$executeRaw`
-          SELECT
-            set_config('app.current_user_id', ${ctx.userId ?? ''}, true),
-            set_config('app.current_tenant_id', ${ctx.tenantId ?? ''}, true),
-            set_config('app.current_company_id', ${ctx.companyId ?? ''}, true),
-            set_config('app.current_branch_id', ${ctx.branchId ?? ''}, true),
-            set_config('app.rls_bypass', ${ctx.bypass ? 'on' : 'off'}, true)
-        `;
-      }
-      return fn(tx);
-    });
+    const txOptions = {
+      maxWait: options?.maxWait ?? 10000,
+      timeout: options?.timeout ?? 15000,
+    };
+
+    return this.$transaction(
+      async (tx) => {
+        if (this.appConfig.rlsEnabled) {
+          await tx.$executeRawUnsafe('SET LOCAL ROLE salesflow_app');
+          await tx.$executeRaw`
+            SELECT
+              set_config('app.current_user_id', ${ctx.userId ?? ''}, true),
+              set_config('app.current_tenant_id', ${ctx.tenantId ?? ''}, true),
+              set_config('app.current_company_id', ${ctx.companyId ?? ''}, true),
+              set_config('app.current_branch_id', ${ctx.branchId ?? ''}, true),
+              set_config('app.rls_bypass', ${ctx.bypass ? 'on' : 'off'}, true)
+          `;
+        }
+        return fn(tx);
+      },
+      txOptions,
+    );
   }
 
   /**
    * Trusted system context for unauthenticated identity lookups (login, verification, reset).
    */
-  async withSystemContext<T>(fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
-    return this.withRlsContext({ bypass: true }, fn);
+  async withSystemContext<T>(
+    fn: (tx: Prisma.TransactionClient) => Promise<T>,
+    options?: { maxWait?: number; timeout?: number },
+  ): Promise<T> {
+    return this.withRlsContext({ bypass: true }, fn, options);
   }
 }

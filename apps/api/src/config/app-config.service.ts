@@ -2,7 +2,9 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import crypto from 'node:crypto';
 import {
+  DemoAuthEvaluation,
   EmergencyAccessEvaluation,
+  evaluateDemoAuthConfig,
   evaluateEmergencyAccessConfig,
   isStrongEmergencyAccessCode,
   ValidatedEnv,
@@ -22,6 +24,45 @@ export class AppConfigService {
 
   get isTest(): boolean {
     return this.nodeEnv === 'test';
+  }
+
+  get vercelFlag(): string {
+    return this.configService.get('VERCEL', { infer: true }) || process.env.VERCEL || '';
+  }
+
+  get vercelEnv(): string {
+    return (
+      this.configService.get('VERCEL_ENV', { infer: true }) ||
+      process.env.VERCEL_ENV ||
+      ''
+    );
+  }
+
+  get isVercel(): boolean {
+    const raw = this.vercelFlag.trim().toLowerCase();
+    return Boolean(raw && raw !== '0' && raw !== 'false');
+  }
+
+  get isVercelPreview(): boolean {
+    const envName = this.vercelEnv.trim().toLowerCase();
+    return this.isVercel && (envName === 'preview' || envName === 'development');
+  }
+
+  get demoAuthEnabled(): boolean {
+    return Boolean(this.configService.get('DEMO_AUTH_ENABLED', { infer: true }));
+  }
+
+  evaluateDemoAuth(): DemoAuthEvaluation {
+    return evaluateDemoAuthConfig({
+      enabled: this.demoAuthEnabled,
+      nodeEnv: this.nodeEnv,
+      vercel: this.vercelFlag,
+      vercelEnv: this.vercelEnv,
+    });
+  }
+
+  get isDemoAuthAllowed(): boolean {
+    return this.evaluateDemoAuth().enabled;
   }
 
   get appName(): string {
