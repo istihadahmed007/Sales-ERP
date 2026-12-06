@@ -12,12 +12,12 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
 import { PERMISSION_KEYS } from '@salesflow/shared';
-import { AuthenticatedUser, CurrentUser } from '../../../common/decorators/current-user.decorator';
+import { type AuthenticatedUser, CurrentUser } from '../../../common/decorators/current-user.decorator';
 import {
   RequirePermissions,
   SkipTenantScope,
 } from '../../../common/decorators/require-permissions.decorator';
-import { RequestWithContext } from '../../../common/decorators/tenant-context.decorator';
+import { type RequestWithContext } from '../../../common/decorators/tenant-context.decorator';
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
 import { CreateTenantDto, UpdateTenantDto } from '../dto/tenant.dto';
 import { TenantsService } from '../services/tenants.service';

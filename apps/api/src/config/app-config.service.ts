@@ -60,6 +60,15 @@ export class AppConfigService {
     return this.configService.get('RLS_ENABLED', { infer: true });
   }
 
+  get redisUrl(): string {
+    return this.configService.get('REDIS_URL', { infer: true });
+  }
+
+  get isRedisConfigured(): boolean {
+    const host = this.redisHost?.trim();
+    return Boolean(this.redisUrl?.trim() || this.redisPassword?.trim() || (host && host !== 'localhost'));
+  }
+
   private get parsedRedisUrl(): URL | null {
     const raw = this.configService.get('REDIS_URL', { infer: true });
     if (!raw) return null;

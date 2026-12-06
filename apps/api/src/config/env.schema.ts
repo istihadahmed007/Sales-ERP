@@ -218,6 +218,7 @@ function hasPlaceholderSecret(value: string): boolean {
 export const EnvSchema = z
   .object({
     NODE_ENV: z.enum(APP_ENVIRONMENTS).default('development'),
+    VERCEL: z.string().optional().default(''),
     APP_NAME: z.string().trim().min(1).default('SalesFlow ERP API'),
     APP_VERSION: z.string().trim().min(1).default('0.1.0'),
     API_HOST: z.string().trim().min(1).default('0.0.0.0'),
@@ -392,27 +393,35 @@ export const EnvSchema = z
         });
       }
 
-      let effectiveRedisPassword = env.REDIS_PASSWORD?.trim() ?? '';
-      if (!effectiveRedisPassword && env.REDIS_URL) {
-        try {
-          effectiveRedisPassword = decodeURIComponent(new URL(env.REDIS_URL).password || '').trim();
-        } catch {
-          effectiveRedisPassword = '';
-        }
-      }
+      const isVercelRuntime = Boolean(env.VERCEL?.trim() || process.env.VERCEL);
+      const hasExplicitRedisConfig =
+        Boolean(env.REDIS_URL?.trim()) ||
+        Boolean(env.REDIS_PASSWORD?.trim()) ||
+        (Boolean(env.REDIS_HOST?.trim()) && env.REDIS_HOST.trim() !== 'localhost');
 
-      if (!effectiveRedisPassword || effectiveRedisPassword.length < 12) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['REDIS_PASSWORD'],
-          message: 'Production requires REDIS_PASSWORD of at least 12 characters',
-        });
-      } else if (hasPlaceholderSecret(effectiveRedisPassword)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['REDIS_PASSWORD'],
-          message: 'Production REDIS_PASSWORD cannot use a placeholder or example secret',
-        });
+      if (!isVercelRuntime || hasExplicitRedisConfig) {
+        let effectiveRedisPassword = env.REDIS_PASSWORD?.trim() ?? '';
+        if (!effectiveRedisPassword && env.REDIS_URL) {
+          try {
+            effectiveRedisPassword = decodeURIComponent(new URL(env.REDIS_URL).password || '').trim();
+          } catch {
+            effectiveRedisPassword = '';
+          }
+        }
+
+        if (!effectiveRedisPassword || effectiveRedisPassword.length < 12) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['REDIS_PASSWORD'],
+            message: 'Production requires REDIS_PASSWORD of at least 12 characters',
+          });
+        } else if (hasPlaceholderSecret(effectiveRedisPassword)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['REDIS_PASSWORD'],
+            message: 'Production REDIS_PASSWORD cannot use a placeholder or example secret',
+          });
+        }
       }
 
       if (!env.RLS_ENABLED) {
@@ -515,8 +524,22 @@ export type ValidatedEnv = z.infer<typeof EnvSchema>;
 export function validateEnv(config: Record<string, unknown>): ValidatedEnv {
   const normalizedConfig: Record<string, unknown> = { ...config };
   const nodeEnv = normalizedConfig.NODE_ENV ?? process.env.NODE_ENV;
-  const isVercelProd =
-    Boolean(normalizedConfig.VERCEL || process.env.VERCEL) && nodeEnv === 'production';
+  const isVercel = Boolean(normalizedConfig.VERCEL || process.env.VERCEL);
+  const isVercelProd = isVercel && nodeEnv === 'production';
+
+  if (
+    isVercel &&
+    (normalizedConfig.DATABASE_URL === undefined || String(normalizedConfig.DATABASE_URL).trim() === '')
+  ) {
+    const fallbackDatabaseUrl =
+      (typeof normalizedConfig.POSTGRES_URL === 'string' && normalizedConfig.POSTGRES_URL.trim()) ||
+      (typeof normalizedConfig.DATABASE_URL_POOLED === 'string' &&
+        normalizedConfig.DATABASE_URL_POOLED.trim()) ||
+      '';
+    if (fallbackDatabaseUrl) {
+      normalizedConfig.DATABASE_URL = fallbackDatabaseUrl;
+    }
+  }
 
   if (
     (normalizedConfig.REDIS_URL === undefined || String(normalizedConfig.REDIS_URL).trim() === '') &&
@@ -544,6 +567,9 @@ export function validateEnv(config: Record<string, unknown>): ValidatedEnv {
     }
     if (normalizedConfig.LOG_PRETTY === undefined || normalizedConfig.LOG_PRETTY === '') {
       normalizedConfig.LOG_PRETTY = false;
+    }
+    if (normalizedConfig.WORKER_ENABLED === undefined || normalizedConfig.WORKER_ENABLED === '') {
+      normalizedConfig.WORKER_ENABLED = false;
     }
 
     const toOrigin = (hostOrUrl: string): string | null => {

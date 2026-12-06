@@ -249,6 +249,38 @@ describe('validateEnv', () => {
     expect(derivedOAuth.GOOGLE_OAUTH_REDIRECT_URI).toBe(
       'https://erp.acme-corp.com/api/auth/google/callback',
     );
+    expect(derivedOAuth.WORKER_ENABLED).toBe(false);
+
+    // Allows Vercel serverless boot with POSTGRES_URL fallback before Redis is connected, while still validating Redis when provided
+    const vercelMinimal = validateEnv({
+      ...baseEnv,
+      DATABASE_URL: '',
+      POSTGRES_URL: 'postgresql://sf_prod_user:Str0ngProdDbPass!2026@db.internal:5432/salesflow_prod',
+      REDIS_HOST: 'localhost',
+      REDIS_PASSWORD: '',
+      REDIS_URL: '',
+      VERCEL: '1',
+      NODE_ENV: 'production',
+      VERCEL_PROJECT_PRODUCTION_URL: 'erp.acme-corp.com',
+      JWT_ACCESS_SECRET: prodAccess,
+      JWT_REFRESH_SECRET: prodRefresh,
+    });
+    expect(vercelMinimal.DATABASE_URL).toContain('postgresql://sf_prod_user');
+    expect(vercelMinimal.WORKER_ENABLED).toBe(false);
+    expect(vercelMinimal.COOKIE_SECURE).toBe(true);
+
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        VERCEL: '1',
+        NODE_ENV: 'production',
+        VERCEL_PROJECT_PRODUCTION_URL: 'erp.acme-corp.com',
+        DATABASE_URL: 'postgresql://sf_prod_user:Str0ngProdDbPass!2026@db.internal:5432/salesflow_prod',
+        REDIS_URL: 'redis://default:short@redis.example.com:6379',
+        JWT_ACCESS_SECRET: prodAccess,
+        JWT_REFRESH_SECRET: prodRefresh,
+      }),
+    ).toThrow(/REDIS_PASSWORD/);
   });
 
   it('rejects API callback paths for GOOGLE_OAUTH_REDIRECT_URI and trailing slashes in CORS_ORIGINS', () => {

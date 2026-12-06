@@ -15,11 +15,11 @@ import {
   AllowScopedCollection,
   CurrentAuthScope,
 } from '../../../common/decorators/auth-scope.decorator';
-import { AuthenticatedUser, CurrentUser } from '../../../common/decorators/current-user.decorator';
+import { type AuthenticatedUser, CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { RequirePermissions } from '../../../common/decorators/require-permissions.decorator';
 import {
-  RequestWithContext,
-  ResolvedAuthorizationScope,
+  type RequestWithContext,
+  type ResolvedAuthorizationScope,
 } from '../../../common/decorators/tenant-context.decorator';
 import { PaginationQueryDto } from '../../../common/dto/pagination-query.dto';
 import { CreateCompanyDto, UpdateCompanyDto } from '../dto/company.dto';
