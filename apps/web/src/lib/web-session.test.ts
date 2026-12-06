@@ -423,6 +423,22 @@ test('forwardPublicAuthPost proxies registration via BFF and handles unreachable
     (conflict.payload.error as Record<string, unknown>).message,
     'An account with this email already exists',
   );
+
+  // 7. Plain-text 500 crash from upstream API (e.g. FUNCTION_INVOCATION_FAILED) surfaces AUTH_UPSTREAM_ERROR, never UNAUTHORIZED
+  const plain500 = await forwardPublicAuthPost(validReq(), {
+    upstreamPath: '/api/v1/auth/login',
+    fallbackErrorCode: 'AUTH_UPSTREAM_ERROR',
+    fallbackErrorMessage:
+      'Authentication service returned an unexpected response. Verify API deployment and environment configuration.',
+    fetchImpl: async () =>
+      new Response('A server error has occurred FUNCTION_INVOCATION_FAILED', {
+        status: 500,
+        headers: { 'Content-Type': 'text/plain' },
+      }),
+  });
+  assert.equal(plain500.ok, false);
+  assert.equal(plain500.status, 500);
+  assert.equal((plain500.payload.error as Record<string, unknown>).code, 'AUTH_UPSTREAM_ERROR');
 });
 
 test('WebSessionManager and BFF coalesceRefreshRequest handle simultaneous refresh requests safely', async () => {

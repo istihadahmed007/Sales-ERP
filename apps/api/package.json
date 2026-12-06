@@ -4,7 +4,7 @@
   "private": true,
   "description": "SalesFlow ERP NestJS Modular Monolith API",
   "engines": {
-    "node": ">=24.7.0"
+    "node": "24.x"
   },
   "main": "dist/main.js",
   "scripts": {

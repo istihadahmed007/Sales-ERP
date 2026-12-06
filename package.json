@@ -4,7 +4,7 @@
   "private": true,
   "description": "SalesFlow ERP modular monorepo foundation",
   "engines": {
-    "node": ">=24.7.0",
+    "node": "24.x",
     "npm": ">=10.0.0"
   },
   "workspaces": [

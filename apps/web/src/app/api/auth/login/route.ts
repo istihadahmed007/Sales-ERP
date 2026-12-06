@@ -10,8 +10,9 @@ export async function POST(req: Request) {
   const result = await forwardPublicAuthPost(req, {
     upstreamPath: '/api/v1/auth/login',
     unreachableMessage: 'Authentication service is temporarily unreachable',
-    fallbackErrorCode: 'UNAUTHORIZED',
-    fallbackErrorMessage: 'Authentication failed',
+    fallbackErrorCode: 'AUTH_UPSTREAM_ERROR',
+    fallbackErrorMessage:
+      'Authentication service returned an unexpected response. Verify API deployment and environment configuration.',
   });
 
   if (!result.ok) {

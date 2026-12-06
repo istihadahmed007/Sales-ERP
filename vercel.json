@@ -3,7 +3,8 @@
   "services": {
     "api": {
       "root": "apps/api",
-      "runtime": "nodejs",
+      "framework": "nestjs",
+      "runtime": "nodejs24.x",
       "buildCommand": "npm run build",
       "entrypoint": "dist/main.js"
     },
