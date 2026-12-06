@@ -106,6 +106,14 @@ export class PasswordHasherService {
       }
     ).argon2;
 
+    if (typeof argon2Fn !== 'function') {
+      return Promise.reject(
+        new Error(
+          `Node.js >= 24.7.0 with crypto.argon2 support is required (detected ${process.version})`,
+        ),
+      );
+    }
+
     return new Promise((resolve, reject) => {
       argon2Fn(
         'argon2id',

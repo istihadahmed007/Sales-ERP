@@ -90,6 +90,32 @@ export class LoginDto {
   deviceType?: DeviceType;
 }
 
+export class EmergencyAccessDto {
+  @ApiProperty({ example: 'amina.rahman@acme.example' })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
+  @IsEmail()
+  @MaxLength(254)
+  email!: string;
+
+  @ApiProperty({ description: 'Server-configured emergency access code' })
+  @IsString()
+  @MinLength(1)
+  @MaxLength(256)
+  emergencyCode!: string;
+
+  @ApiProperty({ example: 'Emergency Recovery Workstation' })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MinLength(1)
+  @MaxLength(120)
+  deviceName!: string;
+
+  @ApiPropertyOptional({ enum: DeviceType, default: DeviceType.WEB })
+  @IsOptional()
+  @IsEnum(DeviceType)
+  deviceType?: DeviceType;
+}
+
 export class VerifyEmailDto {
   @ApiProperty()
   @IsString()
@@ -240,4 +266,19 @@ export class RegisterPushTokenDto {
   @IsString()
   @MaxLength(120)
   deviceName?: string;
+}
+
+export class PlatformAdminBootstrapDto {
+  @ApiProperty({ description: 'Server-configured one-time bootstrap secret (PLATFORM_ADMIN_BOOTSTRAP_SECRET)' })
+  @IsString()
+  @MinLength(16)
+  @MaxLength(256)
+  bootstrapSecret!: string;
+
+  @ApiPropertyOptional({ example: 'Initial production Platform Super Admin setup' })
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MaxLength(240)
+  reason?: string;
 }

@@ -1,5 +1,184 @@
+import crypto from 'node:crypto';
 import { z } from 'zod';
 import { API_CONSTANTS, APP_ENVIRONMENTS } from '@salesflow/shared';
+
+const WEAK_EMERGENCY_CODE_SHA256 = new Set<string>([
+  '998bae6a40b82ac12dd182fbb3bd6bbbc49809216aa316afdda461dbb0a8e5df',
+  '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4',
+  '5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8',
+  '8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918',
+  '057ba03d6c44104863dc7361fe4578965d1887360f90a0895882e58a6248fc86',
+]);
+
+const WEAK_EMERGENCY_PATTERNS = [
+  'password',
+  'admin',
+  'changeme',
+  'change-me',
+  'replace_with',
+  'example',
+  'default',
+  'qwerty',
+  'letmein',
+  '1234',
+  '0000',
+  'secret',
+];
+
+export function isStrongEmergencyAccessCode(rawCode: string | undefined | null): boolean {
+  if (!rawCode || typeof rawCode !== 'string') return false;
+  const trimmed = rawCode.trim();
+  if (trimmed.length < 24) return false;
+  if (/^\d+$/.test(trimmed)) return false;
+
+  const normalizedHash = crypto.createHash('sha256').update(trimmed.toLowerCase(), 'utf8').digest('hex');
+  if (WEAK_EMERGENCY_CODE_SHA256.has(normalizedHash)) {
+    return false;
+  }
+
+  const lower = trimmed.toLowerCase();
+  if (WEAK_EMERGENCY_PATTERNS.some((pattern) => lower.includes(pattern))) {
+    return false;
+  }
+
+  // Require reasonable character diversity (no trivial repeated patterns)
+  if (new Set(trimmed).size < 10) {
+    return false;
+  }
+
+  return true;
+}
+
+export interface EmergencyAccessEvaluation {
+  enabled: boolean;
+  reasonCode:
+    | 'ok'
+    | 'emergency_access_disabled'
+    | 'emergency_access_not_configured'
+    | 'emergency_access_expired'
+    | 'emergency_access_weak_code_disabled';
+  codeHash: string | null;
+}
+
+export function evaluateEmergencyAccessConfig(input: {
+  enabled: boolean;
+  code?: string | null;
+  expiresAt?: string | null;
+  isProduction: boolean;
+  now?: Date;
+}): EmergencyAccessEvaluation {
+  if (!input.enabled) {
+    return {
+      enabled: false,
+      reasonCode: 'emergency_access_disabled',
+      codeHash: null,
+    };
+  }
+
+  const trimmedCode = (input.code ?? '').trim();
+  if (!trimmedCode) {
+    return {
+      enabled: false,
+      reasonCode: 'emergency_access_not_configured',
+      codeHash: null,
+    };
+  }
+
+  const normalizedHash = crypto.createHash('sha256').update(trimmedCode.toLowerCase(), 'utf8').digest('hex');
+  if (input.isProduction && (WEAK_EMERGENCY_CODE_SHA256.has(normalizedHash) || !isStrongEmergencyAccessCode(trimmedCode))) {
+    return {
+      enabled: false,
+      reasonCode: 'emergency_access_weak_code_disabled',
+      codeHash: null,
+    };
+  }
+
+  const expiresRaw = (input.expiresAt ?? '').trim();
+  if (expiresRaw) {
+    const expiresMs = Date.parse(expiresRaw);
+    const nowMs = (input.now ?? new Date()).getTime();
+    if (Number.isNaN(expiresMs) || expiresMs <= nowMs) {
+      return {
+        enabled: false,
+        reasonCode: 'emergency_access_expired',
+        codeHash: null,
+      };
+    }
+  }
+
+  return {
+    enabled: true,
+    reasonCode: 'ok',
+    codeHash: crypto.createHash('sha256').update(trimmedCode, 'utf8').digest('hex'),
+  };
+}
+
+export function hasInvalidOriginFormat(origin: string): boolean {
+  if (!origin || origin === '*') return false;
+  if (origin.endsWith('/')) return true;
+  try {
+    const parsed = new URL(origin);
+    return (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      parsed.origin !== origin
+    );
+  } catch {
+    return true;
+  }
+}
+
+export function isValidGoogleWebCallbackUri(uri: string, isProduction: boolean): {
+  ok: boolean;
+  reason?: string;
+} {
+  let parsed: URL;
+  try {
+    parsed = new URL(uri);
+  } catch {
+    return { ok: false, reason: 'GOOGLE_OAUTH_REDIRECT_URI must be a valid HTTP(S) URL' };
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, reason: 'GOOGLE_OAUTH_REDIRECT_URI must use http:// or https://' };
+  }
+  if (parsed.search || parsed.hash) {
+    return {
+      ok: false,
+      reason: 'GOOGLE_OAUTH_REDIRECT_URI must not contain query parameters or fragments',
+    };
+  }
+  if (parsed.pathname === '/api/v1/auth/oauth/google/callback') {
+    return {
+      ok: false,
+      reason:
+        'GOOGLE_OAUTH_REDIRECT_URI must point to the web callback (/api/auth/google/callback), never the API callback (/api/v1/auth/oauth/google/callback)',
+    };
+  }
+  if (parsed.pathname !== '/api/auth/google/callback') {
+    return {
+      ok: false,
+      reason: 'GOOGLE_OAUTH_REDIRECT_URI must end with the exact web callback path /api/auth/google/callback',
+    };
+  }
+  if (isProduction) {
+    if (parsed.protocol !== 'https:') {
+      return { ok: false, reason: 'Production Google OAuth redirect URI must use HTTPS' };
+    }
+    const lowerHost = parsed.hostname.toLowerCase();
+    if (
+      lowerHost === 'localhost' ||
+      lowerHost === '127.0.0.1' ||
+      lowerHost.includes('.example.') ||
+      lowerHost.includes('your_web_domain')
+    ) {
+      return {
+        ok: false,
+        reason: 'Production GOOGLE_OAUTH_REDIRECT_URI must use the real deployed HTTPS web domain',
+      };
+    }
+  }
+  return { ok: true };
+}
 
 const booleanStringSchema = z
   .union([z.boolean(), z.string()])
@@ -30,6 +209,8 @@ function hasPlaceholderSecret(value: string): boolean {
     lower.includes('3b7c2f8a1e9d4065') ||
     lower.includes('9a7c4e1b8f2d6a03') ||
     lower.includes('4f2b8d6e0a1c9e3b') ||
+    lower.includes('your_web_domain') ||
+    lower.includes('your_api_domain') ||
     lower.includes('example')
   );
 }
@@ -100,6 +281,11 @@ export const EnvSchema = z
     GOOGLE_OAUTH_CLIENT_SECRET: z.string().trim().optional().default(''),
     GOOGLE_OAUTH_REDIRECT_URI: z.string().trim().optional().default(''),
 
+    EMERGENCY_ACCESS_ENABLED: booleanStringSchema.default(false),
+    EMERGENCY_ACCESS_CODE: z.string().trim().optional().default(''),
+    EMERGENCY_ACCESS_EXPIRES_AT: z.string().trim().optional().default(''),
+    PLATFORM_ADMIN_BOOTSTRAP_SECRET: z.string().trim().optional().default(''),
+
     AI_DEFAULT_PROVIDER: z
       .enum(['LOCAL_DETERMINISTIC', 'OPENAI_COMPATIBLE', 'GEMINI_REST', 'ANTHROPIC_COMPATIBLE'])
       .default('LOCAL_DETERMINISTIC'),
@@ -137,29 +323,19 @@ export const EnvSchema = z
     }
 
     if (configuredGoogleValues === googleOAuthValues.length) {
-      let validRedirectUrl = false;
-      try {
-        const parsed = new URL(env.GOOGLE_OAUTH_REDIRECT_URI);
-        validRedirectUrl = parsed.protocol === 'http:' || parsed.protocol === 'https:';
-      } catch {
-        validRedirectUrl = false;
-      }
-      if (!validRedirectUrl) {
+      const redirectCheck = isValidGoogleWebCallbackUri(
+        env.GOOGLE_OAUTH_REDIRECT_URI,
+        env.NODE_ENV === 'production',
+      );
+      if (!redirectCheck.ok) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['GOOGLE_OAUTH_REDIRECT_URI'],
-          message: 'GOOGLE_OAUTH_REDIRECT_URI must be a valid HTTP(S) URL',
+          message: redirectCheck.reason ?? 'GOOGLE_OAUTH_REDIRECT_URI is invalid',
         });
       }
 
       if (env.NODE_ENV === 'production') {
-        if (!env.GOOGLE_OAUTH_REDIRECT_URI.startsWith('https://')) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            path: ['GOOGLE_OAUTH_REDIRECT_URI'],
-            message: 'Production Google OAuth redirect URI must use HTTPS',
-          });
-        }
         if (hasPlaceholderSecret(env.GOOGLE_OAUTH_CLIENT_ID)) {
           ctx.addIssue({
             code: z.ZodIssueCode.custom,
@@ -174,6 +350,16 @@ export const EnvSchema = z
             message: 'Production GOOGLE_OAUTH_CLIENT_SECRET cannot use a placeholder value',
           });
         }
+      }
+    }
+
+    if (env.EMERGENCY_ACCESS_EXPIRES_AT) {
+      if (Number.isNaN(Date.parse(env.EMERGENCY_ACCESS_EXPIRES_AT))) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['EMERGENCY_ACCESS_EXPIRES_AT'],
+          message: 'EMERGENCY_ACCESS_EXPIRES_AT must be a valid ISO-8601 date/time string',
+        });
       }
     }
 
@@ -260,11 +446,46 @@ export const EnvSchema = z
         });
       }
 
-      if (!env.CORS_ORIGINS.trim() || env.CORS_ORIGINS === '*') {
+      if (env.PLATFORM_ADMIN_BOOTSTRAP_SECRET) {
+        if (
+          env.PLATFORM_ADMIN_BOOTSTRAP_SECRET.length < 32 ||
+          hasPlaceholderSecret(env.PLATFORM_ADMIN_BOOTSTRAP_SECRET) ||
+          !isStrongEmergencyAccessCode(env.PLATFORM_ADMIN_BOOTSTRAP_SECRET)
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['PLATFORM_ADMIN_BOOTSTRAP_SECRET'],
+            message:
+              'Production PLATFORM_ADMIN_BOOTSTRAP_SECRET must be a strong 32+ character non-placeholder random secret',
+          });
+        } else if (
+          env.PLATFORM_ADMIN_BOOTSTRAP_SECRET === env.JWT_ACCESS_SECRET ||
+          env.PLATFORM_ADMIN_BOOTSTRAP_SECRET === env.JWT_REFRESH_SECRET ||
+          (env.EMERGENCY_ACCESS_CODE &&
+            env.PLATFORM_ADMIN_BOOTSTRAP_SECRET === env.EMERGENCY_ACCESS_CODE)
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['PLATFORM_ADMIN_BOOTSTRAP_SECRET'],
+            message: 'PLATFORM_ADMIN_BOOTSTRAP_SECRET must be distinct from JWT and emergency secrets',
+          });
+        }
+      }
+
+      const corsList = env.CORS_ORIGINS.split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (corsList.length === 0 || corsList.includes('*')) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['CORS_ORIGINS'],
           message: 'Production requires explicit non-wildcard CORS_ORIGINS (cannot be empty or *)',
+        });
+      } else if (corsList.some((origin) => hasInvalidOriginFormat(origin))) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['CORS_ORIGINS'],
+          message: 'CORS_ORIGINS entries must be exact origins without trailing slashes or paths',
         });
       }
 
@@ -275,6 +496,17 @@ export const EnvSchema = z
           message: 'Production requires COOKIE_SECURE=true',
         });
       }
+    } else if (env.CORS_ORIGINS.trim() && env.CORS_ORIGINS.trim() !== '*') {
+      const corsList = env.CORS_ORIGINS.split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (corsList.some((origin) => origin !== '*' && hasInvalidOriginFormat(origin))) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['CORS_ORIGINS'],
+          message: 'CORS_ORIGINS entries must be exact origins without trailing slashes or paths',
+        });
+      }
     }
   });
 
@@ -282,18 +514,21 @@ export type ValidatedEnv = z.infer<typeof EnvSchema>;
 
 export function validateEnv(config: Record<string, unknown>): ValidatedEnv {
   const normalizedConfig: Record<string, unknown> = { ...config };
+  const nodeEnv = normalizedConfig.NODE_ENV ?? process.env.NODE_ENV;
   const isVercelProd =
-    Boolean(normalizedConfig.VERCEL || process.env.VERCEL) &&
-    normalizedConfig.NODE_ENV === 'production';
+    Boolean(normalizedConfig.VERCEL || process.env.VERCEL) && nodeEnv === 'production';
+
+  const explicitAppWebUrl =
+    typeof normalizedConfig.APP_WEB_URL === 'string' && normalizedConfig.APP_WEB_URL.trim().length > 0;
 
   if (isVercelProd) {
-    if (normalizedConfig.SWAGGER_ENABLED === undefined) {
+    if (normalizedConfig.SWAGGER_ENABLED === undefined || normalizedConfig.SWAGGER_ENABLED === '') {
       normalizedConfig.SWAGGER_ENABLED = false;
     }
-    if (normalizedConfig.COOKIE_SECURE === undefined) {
+    if (normalizedConfig.COOKIE_SECURE === undefined || normalizedConfig.COOKIE_SECURE === '') {
       normalizedConfig.COOKIE_SECURE = true;
     }
-    if (normalizedConfig.LOG_PRETTY === undefined) {
+    if (normalizedConfig.LOG_PRETTY === undefined || normalizedConfig.LOG_PRETTY === '') {
       normalizedConfig.LOG_PRETTY = false;
     }
     const vercelHost =
@@ -302,12 +537,33 @@ export function validateEnv(config: Record<string, unknown>): ValidatedEnv {
       (typeof normalizedConfig.VERCEL_URL === 'string' && normalizedConfig.VERCEL_URL.trim()) ||
       '';
     if (vercelHost) {
-      const origin = vercelHost.startsWith('http') ? vercelHost : `https://${vercelHost}`;
-      if (normalizedConfig.APP_WEB_URL === undefined) {
+      const origin = (vercelHost.startsWith('http') ? vercelHost : `https://${vercelHost}`).replace(
+        /\/+$/,
+        '',
+      );
+      if (normalizedConfig.APP_WEB_URL === undefined || normalizedConfig.APP_WEB_URL === '') {
         normalizedConfig.APP_WEB_URL = origin;
       }
-      if (normalizedConfig.CORS_ORIGINS === undefined) {
-        normalizedConfig.CORS_ORIGINS = origin;
+      if (normalizedConfig.CORS_ORIGINS === undefined || normalizedConfig.CORS_ORIGINS === '') {
+        let fallbackCorsOrigin = origin;
+        if (typeof normalizedConfig.APP_WEB_URL === 'string' && normalizedConfig.APP_WEB_URL.trim()) {
+          try {
+            fallbackCorsOrigin = new URL(normalizedConfig.APP_WEB_URL.trim()).origin;
+          } catch {
+            // Leave validation to catch invalid APP_WEB_URL format
+          }
+        }
+        normalizedConfig.CORS_ORIGINS = fallbackCorsOrigin;
+      }
+    } else if (
+      (normalizedConfig.CORS_ORIGINS === undefined || normalizedConfig.CORS_ORIGINS === '') &&
+      typeof normalizedConfig.APP_WEB_URL === 'string' &&
+      normalizedConfig.APP_WEB_URL.trim()
+    ) {
+      try {
+        normalizedConfig.CORS_ORIGINS = new URL(normalizedConfig.APP_WEB_URL.trim()).origin;
+      } catch {
+        // Leave validation to catch invalid APP_WEB_URL format
       }
     }
   }
@@ -319,5 +575,37 @@ export function validateEnv(config: Record<string, unknown>): ValidatedEnv {
       .join('; ');
     throw new Error(`Environment configuration validation failed: ${formatted}`);
   }
-  return parsed.data;
+
+  const data = parsed.data;
+  if (data.NODE_ENV === 'production' && (explicitAppWebUrl || isVercelProd)) {
+    const webUrlObj = new URL(data.APP_WEB_URL);
+    const corsList = data.CORS_ORIGINS.split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (data.APP_WEB_URL.endsWith('/') || webUrlObj.origin !== data.APP_WEB_URL) {
+      throw new Error(
+        'Environment configuration validation failed: APP_WEB_URL: Production APP_WEB_URL must be the exact web origin without a trailing slash',
+      );
+    }
+    if (webUrlObj.protocol !== 'https:' || hasPlaceholderSecret(data.APP_WEB_URL)) {
+      throw new Error(
+        'Environment configuration validation failed: APP_WEB_URL: Production APP_WEB_URL must be a real HTTPS web URL',
+      );
+    }
+    if (!corsList.includes(webUrlObj.origin)) {
+      throw new Error(
+        'Environment configuration validation failed: CORS_ORIGINS: Production CORS_ORIGINS must include the exact APP_WEB_URL origin without a trailing slash',
+      );
+    }
+    if (data.GOOGLE_OAUTH_REDIRECT_URI) {
+      const redirectUrl = new URL(data.GOOGLE_OAUTH_REDIRECT_URI);
+      if (redirectUrl.origin !== webUrlObj.origin) {
+        throw new Error(
+          'Environment configuration validation failed: GOOGLE_OAUTH_REDIRECT_URI: Must share the exact same origin as APP_WEB_URL',
+        );
+      }
+    }
+  }
+
+  return data;
 }

@@ -1,12 +1,16 @@
 import {
   BadRequestException,
   Injectable,
+  Optional,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
+import { GOOGLE_OAUTH_ERROR_CODES } from '@salesflow/shared';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
+import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 import crypto from 'node:crypto';
 import { AppConfigService } from '../../../config/app-config.service';
+import { isValidGoogleWebCallbackUri } from '../../../config/env.schema';
 import { RedisService } from '../../../infrastructure/redis/redis.service';
 
 export interface VerifiedGoogleProfile {
@@ -38,22 +42,67 @@ export class GoogleOAuthService {
   constructor(
     private readonly appConfig: AppConfigService,
     private readonly redis: RedisService,
+    @Optional()
+    @InjectPinoLogger(GoogleOAuthService.name)
+    private readonly logger?: PinoLogger,
   ) {}
 
   isConfigured(): boolean {
-    return Boolean(
-      this.appConfig.googleClientId &&
-        this.appConfig.googleClientSecret &&
-        this.appConfig.googleRedirectUri,
-    );
+    const clientId = this.appConfig.googleClientId;
+    const clientSecret = this.appConfig.googleClientSecret;
+    const redirectUri = this.appConfig.googleRedirectUri;
+    if (!clientId || !clientSecret || !redirectUri) {
+      return false;
+    }
+    return isValidGoogleWebCallbackUri(redirectUri, this.appConfig.isProduction).ok;
+  }
+
+  private assertValidatedConfiguration(): {
+    clientId: string;
+    clientSecret: string;
+    redirectUri: string;
+  } {
+    const clientId = this.appConfig.googleClientId;
+    const clientSecret = this.appConfig.googleClientSecret;
+    const redirectUri = this.appConfig.googleRedirectUri;
+
+    if (!clientId || !clientSecret || !redirectUri) {
+      throw new ServiceUnavailableException({
+        code: GOOGLE_OAUTH_ERROR_CODES.NOT_CONFIGURED,
+        message: 'Google OAuth is not configured on this server',
+      });
+    }
+
+    const redirectCheck = isValidGoogleWebCallbackUri(redirectUri, this.appConfig.isProduction);
+    if (!redirectCheck.ok) {
+      throw new BadRequestException({
+        code: GOOGLE_OAUTH_ERROR_CODES.REDIRECT_MISMATCH,
+        message: redirectCheck.reason ?? 'Google OAuth redirect URI mismatch',
+      });
+    }
+
+    if (this.appConfig.isProduction && this.appConfig.webUrl) {
+      try {
+        const expectedWebOrigin = new URL(this.appConfig.webUrl).origin;
+        const redirectOrigin = new URL(redirectUri).origin;
+        if (redirectOrigin !== expectedWebOrigin) {
+          throw new BadRequestException({
+            code: GOOGLE_OAUTH_ERROR_CODES.REDIRECT_MISMATCH,
+            message: 'Google OAuth redirect URI origin does not match APP_WEB_URL',
+          });
+        }
+      } catch (err) {
+        if (err instanceof BadRequestException) {
+          throw err;
+        }
+      }
+    }
+
+    return { clientId, clientSecret, redirectUri };
   }
 
   async createAuthorizationUrl(): Promise<{ authorizationUrl: string; state: string }> {
-    const clientId = this.appConfig.googleClientId;
-    const redirectUri = this.appConfig.googleRedirectUri;
-    if (!clientId || !this.appConfig.googleClientSecret || !redirectUri) {
-      throw new ServiceUnavailableException('Google OAuth is not configured on this server');
-    }
+    const { clientId, redirectUri } = this.assertValidatedConfiguration();
 
     const state = crypto.randomBytes(32).toString('base64url');
     const codeVerifier = crypto.randomBytes(48).toString('base64url');
@@ -78,16 +127,14 @@ export class GoogleOAuthService {
   }
 
   async exchangeAuthorizationCode(code: string, state: string): Promise<VerifiedGoogleProfile> {
-    const clientId = this.appConfig.googleClientId;
-    const clientSecret = this.appConfig.googleClientSecret;
-    const redirectUri = this.appConfig.googleRedirectUri;
-    if (!clientId || !clientSecret || !redirectUri) {
-      throw new ServiceUnavailableException('Google OAuth is not configured on this server');
-    }
+    const { clientId, clientSecret, redirectUri } = this.assertValidatedConfiguration();
 
     const pending = await this.consumeState(state);
     if (!pending) {
-      throw new BadRequestException('Invalid or expired OAuth state parameter');
+      throw new BadRequestException({
+        code: GOOGLE_OAUTH_ERROR_CODES.STATE_INVALID,
+        message: 'Invalid or expired OAuth state parameter',
+      });
     }
 
     const body = new URLSearchParams({
@@ -108,16 +155,39 @@ export class GoogleOAuthService {
         signal: AbortSignal.timeout(15_000),
       });
     } catch {
-      throw new ServiceUnavailableException('Google token service is temporarily unavailable');
+      throw new ServiceUnavailableException({
+        code: GOOGLE_OAUTH_ERROR_CODES.CALLBACK_FAILED,
+        message: 'Google token service is temporarily unavailable',
+      });
     }
 
     if (!tokenRes.ok) {
-      throw new UnauthorizedException('Google OAuth authorization code exchange failed');
+      const tokenErr = (await tokenRes.json().catch(() => null)) as { error?: unknown } | null;
+      const oauthError = typeof tokenErr?.error === 'string' ? tokenErr.error.toLowerCase() : '';
+      if (oauthError === 'redirect_uri_mismatch') {
+        throw new BadRequestException({
+          code: GOOGLE_OAUTH_ERROR_CODES.REDIRECT_MISMATCH,
+          message: 'Google OAuth redirect URI mismatch',
+        });
+      }
+      if (oauthError === 'invalid_client' || oauthError === 'unauthorized_client') {
+        throw new ServiceUnavailableException({
+          code: GOOGLE_OAUTH_ERROR_CODES.NOT_CONFIGURED,
+          message: 'Google OAuth client configuration is invalid or not configured',
+        });
+      }
+      throw new UnauthorizedException({
+        code: GOOGLE_OAUTH_ERROR_CODES.CALLBACK_FAILED,
+        message: 'Google OAuth authorization code exchange failed',
+      });
     }
 
     const tokenJson = (await tokenRes.json().catch(() => null)) as { id_token?: string } | null;
     if (!tokenJson?.id_token) {
-      throw new UnauthorizedException('Google OAuth response did not include an id_token');
+      throw new UnauthorizedException({
+        code: GOOGLE_OAUTH_ERROR_CODES.CALLBACK_FAILED,
+        message: 'Google OAuth response did not include an id_token',
+      });
     }
 
     return this.verifyIdToken(tokenJson.id_token, pending.nonce);
@@ -126,7 +196,10 @@ export class GoogleOAuthService {
   async verifyIdToken(idToken: string, expectedNonce?: string): Promise<VerifiedGoogleProfile> {
     const clientId = this.appConfig.googleClientId;
     if (!clientId) {
-      throw new ServiceUnavailableException('Google OAuth client ID is not configured');
+      throw new ServiceUnavailableException({
+        code: GOOGLE_OAUTH_ERROR_CODES.NOT_CONFIGURED,
+        message: 'Google OAuth client ID is not configured',
+      });
     }
 
     try {
@@ -144,10 +217,16 @@ export class GoogleOAuthService {
         throw new Error('Missing sub or email claim');
       }
       if (!emailVerified) {
-        throw new UnauthorizedException('Google account email must be verified');
+        throw new UnauthorizedException({
+          code: GOOGLE_OAUTH_ERROR_CODES.EMAIL_UNVERIFIED,
+          message: 'Google account email must be verified',
+        });
       }
       if (expectedNonce !== undefined && payload.nonce !== expectedNonce) {
-        throw new UnauthorizedException('Google ID token nonce validation failed');
+        throw new UnauthorizedException({
+          code: GOOGLE_OAUTH_ERROR_CODES.STATE_INVALID,
+          message: 'Google ID token nonce validation failed',
+        });
       }
 
       return {
@@ -160,10 +239,17 @@ export class GoogleOAuthService {
         picture: typeof payload.picture === 'string' ? payload.picture : undefined,
       };
     } catch (error) {
-      if (error instanceof UnauthorizedException || error instanceof ServiceUnavailableException) {
+      if (
+        error instanceof UnauthorizedException ||
+        error instanceof ServiceUnavailableException ||
+        error instanceof BadRequestException
+      ) {
         throw error;
       }
-      throw new UnauthorizedException('Invalid Google ID token');
+      throw new UnauthorizedException({
+        code: GOOGLE_OAUTH_ERROR_CODES.CALLBACK_FAILED,
+        message: 'Invalid Google ID token',
+      });
     }
   }
 
@@ -209,11 +295,31 @@ export class GoogleOAuthService {
         return;
       } catch {
         if (this.appConfig.isProduction) {
-          throw new ServiceUnavailableException('Google OAuth requires a healthy Redis state store');
+          this.logger?.warn(
+            {
+              errorCode: GOOGLE_OAUTH_ERROR_CODES.REDIS_UNAVAILABLE,
+              timestamp: new Date().toISOString(),
+            },
+            'Redis OAuth state write failed in production',
+          );
+          throw new ServiceUnavailableException({
+            code: GOOGLE_OAUTH_ERROR_CODES.REDIS_UNAVAILABLE,
+            message: 'Google OAuth requires a healthy Redis state store',
+          });
         }
       }
     } else if (this.appConfig.isProduction) {
-      throw new ServiceUnavailableException('Google OAuth requires a healthy Redis state store');
+      this.logger?.warn(
+        {
+          errorCode: GOOGLE_OAUTH_ERROR_CODES.REDIS_UNAVAILABLE,
+          timestamp: new Date().toISOString(),
+        },
+        'Redis OAuth state store unavailable in production',
+      );
+      throw new ServiceUnavailableException({
+        code: GOOGLE_OAUTH_ERROR_CODES.REDIS_UNAVAILABLE,
+        message: 'Google OAuth requires a healthy Redis state store',
+      });
     }
 
     const now = Date.now();
@@ -225,13 +331,39 @@ export class GoogleOAuthService {
     this.fallbackStateStore.set(state, pending);
   }
 
+  private async atomicGetAndDeleteRedisKey(
+    client: ReturnType<RedisService['getClient']>,
+    key: string,
+  ): Promise<string | null> {
+    if (typeof client.getdel === 'function') {
+      try {
+        return await client.getdel(key);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (!/unknown command/i.test(msg)) {
+          throw err;
+        }
+      }
+    }
+    if (typeof client.multi === 'function') {
+      const res = await client.multi().get(key).del(key).exec();
+      const firstValue = res?.[0]?.[1];
+      return typeof firstValue === 'string' ? firstValue : null;
+    }
+    const raw = await client.get(key);
+    if (raw !== null) {
+      await client.del(key);
+    }
+    return raw;
+  }
+
   private async consumeState(state: string): Promise<PendingOAuthState | null> {
     const key = `oauth:google:state:${state}`;
     const client = await this.getReadyRedisClient();
 
     if (client) {
       try {
-        const raw = await client.getdel(key);
+        const raw = await this.atomicGetAndDeleteRedisKey(client, key);
         if (raw) {
           const parsed = JSON.parse(raw) as Partial<PendingOAuthState>;
           if (
@@ -249,11 +381,31 @@ export class GoogleOAuthService {
         }
       } catch {
         if (this.appConfig.isProduction) {
-          throw new ServiceUnavailableException('Google OAuth requires a healthy Redis state store');
+          this.logger?.warn(
+            {
+              errorCode: GOOGLE_OAUTH_ERROR_CODES.REDIS_UNAVAILABLE,
+              timestamp: new Date().toISOString(),
+            },
+            'Redis OAuth state read failed in production',
+          );
+          throw new ServiceUnavailableException({
+            code: GOOGLE_OAUTH_ERROR_CODES.REDIS_UNAVAILABLE,
+            message: 'Google OAuth requires a healthy Redis state store',
+          });
         }
       }
     } else if (this.appConfig.isProduction) {
-      throw new ServiceUnavailableException('Google OAuth requires a healthy Redis state store');
+      this.logger?.warn(
+        {
+          errorCode: GOOGLE_OAUTH_ERROR_CODES.REDIS_UNAVAILABLE,
+          timestamp: new Date().toISOString(),
+        },
+        'Redis OAuth state store unavailable in production',
+      );
+      throw new ServiceUnavailableException({
+        code: GOOGLE_OAUTH_ERROR_CODES.REDIS_UNAVAILABLE,
+        message: 'Google OAuth requires a healthy Redis state store',
+      });
     }
 
     const entry = this.fallbackStateStore.get(state);

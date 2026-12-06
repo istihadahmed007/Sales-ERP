@@ -52,6 +52,10 @@ function readArg(flag: string): string | undefined {
 }
 
 async function main(): Promise<void> {
+  const envFile = readArg('--env-file');
+  if (envFile) {
+    process.env.ENV_FILE = envFile;
+  }
   hydrateDatabaseUrlFromEnvFiles();
 
   if (!process.env.DATABASE_URL?.trim()) {

@@ -1,7 +1,7 @@
 'use client';
 
 import { Loader2 } from 'lucide-react';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 interface GoogleSignInButtonProps {
   from: '/login' | '/admin/login' | '/';
@@ -15,6 +15,12 @@ export function GoogleSignInButton({
   disabled = false,
 }: GoogleSignInButtonProps) {
   const [navigating, setNavigating] = useState(false);
+
+  useEffect(() => {
+    const handlePageShow = () => setNavigating(false);
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
+  }, []);
 
   const params = new URLSearchParams();
   params.set('from', from);

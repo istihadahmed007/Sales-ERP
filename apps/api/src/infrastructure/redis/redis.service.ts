@@ -15,10 +15,12 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     this.client = new Redis({
       host: this.appConfig.redisHost,
       port: this.appConfig.redisPort,
+      ...(this.appConfig.redisUsername ? { username: this.appConfig.redisUsername } : {}),
       password: this.appConfig.redisPassword,
       db: this.appConfig.redisDb,
       ...(this.appConfig.redisTls ? { tls: {} } : {}),
       lazyConnect: true,
+      connectTimeout: process.env.VERCEL ? 2500 : 10000,
       maxRetriesPerRequest: 2,
       retryStrategy: (times) => Math.min(times * 250, 3000),
     });
@@ -33,6 +35,9 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleInit(): Promise<void> {
+    if (process.env.VERCEL) {
+      return;
+    }
     try {
       await this.client.connect();
     } catch (error) {

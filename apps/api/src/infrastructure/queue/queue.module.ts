@@ -28,15 +28,19 @@ export class QueueModule {
             connection: {
               host: appConfig.redisHost,
               port: appConfig.redisPort,
+              ...(appConfig.redisUsername ? { username: appConfig.redisUsername } : {}),
               password: appConfig.redisPassword,
               db: appConfig.redisDb,
               ...(appConfig.redisTls ? { tls: {} } : {}),
               lazyConnect: true,
-              maxRetriesPerRequest: null,
+              connectTimeout: process.env.VERCEL ? 2000 : 10000,
+              maxRetriesPerRequest: !workerEnabled && process.env.VERCEL ? 1 : null,
               enableReadyCheck: false,
               retryStrategy: appConfig.isTest
                 ? () => null
-                : (times: number) => Math.min(times * 250, 3000),
+                : !workerEnabled && process.env.VERCEL
+                  ? () => null
+                  : (times: number) => Math.min(times * 250, 3000),
             },
             defaultJobOptions: {
               attempts: 3,

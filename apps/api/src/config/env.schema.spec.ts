@@ -1,5 +1,9 @@
 import crypto from 'node:crypto';
-import { validateEnv } from './env.schema';
+import {
+  evaluateEmergencyAccessConfig,
+  isStrongEmergencyAccessCode,
+  validateEnv,
+} from './env.schema';
 
 describe('validateEnv', () => {
   const devAccess = crypto.randomBytes(32).toString('hex');
@@ -204,5 +208,142 @@ describe('validateEnv', () => {
     expect(parsed.LOG_PRETTY).toBe(false);
     expect(parsed.APP_WEB_URL).toBe('https://erp.acme-corp.com');
     expect(parsed.CORS_ORIGINS).toBe('https://erp.acme-corp.com');
+  });
+
+  it('rejects API callback paths for GOOGLE_OAUTH_REDIRECT_URI and trailing slashes in CORS_ORIGINS', () => {
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://sf_prod_user:Str0ngProdDbPass!2026@db.internal:5432/salesflow_prod',
+        REDIS_PASSWORD: 'Str0ngProdRedisPass!2026',
+        JWT_ACCESS_SECRET: prodAccess,
+        JWT_REFRESH_SECRET: prodRefresh,
+        APP_WEB_URL: 'https://erp.acme-corp.com',
+        CORS_ORIGINS: 'https://erp.acme-corp.com',
+        COOKIE_SECURE: 'true',
+        SWAGGER_ENABLED: 'false',
+        GOOGLE_OAUTH_CLIENT_ID: 'client-id.apps.googleusercontent.com',
+        GOOGLE_OAUTH_CLIENT_SECRET: 'real-oauth-client-secret-value',
+        GOOGLE_OAUTH_REDIRECT_URI: 'https://api.acme-corp.com/api/v1/auth/oauth/google/callback',
+      }),
+    ).toThrow(/GOOGLE_OAUTH_REDIRECT_URI/);
+
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://sf_prod_user:Str0ngProdDbPass!2026@db.internal:5432/salesflow_prod',
+        REDIS_PASSWORD: 'Str0ngProdRedisPass!2026',
+        JWT_ACCESS_SECRET: prodAccess,
+        JWT_REFRESH_SECRET: prodRefresh,
+        APP_WEB_URL: 'https://erp.acme-corp.com',
+        CORS_ORIGINS: 'https://erp.acme-corp.com/',
+        COOKIE_SECURE: 'true',
+        SWAGGER_ENABLED: 'false',
+      }),
+    ).toThrow(/CORS_ORIGINS/);
+  });
+
+  it('defaults EMERGENCY_ACCESS_ENABLED to false and auto-disables weak codes in production', () => {
+    const devParsed = validateEnv(baseEnv);
+    expect(devParsed.EMERGENCY_ACCESS_ENABLED).toBe(false);
+    expect(devParsed.EMERGENCY_ACCESS_CODE).toBe('');
+
+    const devCode = String.fromCharCode(49, 49, 54, 51);
+    expect(isStrongEmergencyAccessCode(devCode)).toBe(false);
+    expect(isStrongEmergencyAccessCode('1234')).toBe(false);
+    expect(isStrongEmergencyAccessCode('password')).toBe(false);
+    expect(isStrongEmergencyAccessCode('admin')).toBe(false);
+    expect(isStrongEmergencyAccessCode('changeme')).toBe(false);
+
+    const strongRandom = crypto.randomBytes(24).toString('hex');
+    expect(isStrongEmergencyAccessCode(strongRandom)).toBe(true);
+
+    expect(
+      evaluateEmergencyAccessConfig({
+        enabled: true,
+        code: devCode,
+        isProduction: true,
+      }).enabled,
+    ).toBe(false);
+
+    expect(
+      evaluateEmergencyAccessConfig({
+        enabled: true,
+        code: devCode,
+        isProduction: false,
+      }).enabled,
+    ).toBe(true);
+
+    expect(
+      evaluateEmergencyAccessConfig({
+        enabled: true,
+        code: strongRandom,
+        isProduction: true,
+      }).enabled,
+    ).toBe(true);
+
+    expect(
+      evaluateEmergencyAccessConfig({
+        enabled: true,
+        code: strongRandom,
+        expiresAt: new Date(Date.now() - 60_000).toISOString(),
+        isProduction: true,
+      }),
+    ).toMatchObject({ enabled: false, reasonCode: 'emergency_access_expired' });
+  });
+
+  it('rejects weak or reused PLATFORM_ADMIN_BOOTSTRAP_SECRET in production', () => {
+    const prodDb = 'postgresql://sf_prod_user:Str0ngProdDbPass!2026@db.internal:5432/salesflow_prod';
+    const prodRedis = 'Str0ngProdRedisPass!2026';
+
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        DATABASE_URL: prodDb,
+        REDIS_PASSWORD: prodRedis,
+        JWT_ACCESS_SECRET: prodAccess,
+        JWT_REFRESH_SECRET: prodRefresh,
+        APP_WEB_URL: 'https://erp.acme-corp.com',
+        CORS_ORIGINS: 'https://erp.acme-corp.com',
+        COOKIE_SECURE: 'true',
+        SWAGGER_ENABLED: 'false',
+        PLATFORM_ADMIN_BOOTSTRAP_SECRET: 'weak-password-example-secret',
+      }),
+    ).toThrow(/PLATFORM_ADMIN_BOOTSTRAP_SECRET/);
+
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        DATABASE_URL: prodDb,
+        REDIS_PASSWORD: prodRedis,
+        JWT_ACCESS_SECRET: prodAccess,
+        JWT_REFRESH_SECRET: prodRefresh,
+        APP_WEB_URL: 'https://erp.acme-corp.com',
+        CORS_ORIGINS: 'https://erp.acme-corp.com',
+        COOKIE_SECURE: 'true',
+        SWAGGER_ENABLED: 'false',
+        PLATFORM_ADMIN_BOOTSTRAP_SECRET: prodAccess,
+      }),
+    ).toThrow(/PLATFORM_ADMIN_BOOTSTRAP_SECRET/);
+
+    const strongBootstrap = '9X!mQ7#pL2@wV8$kR4%nT6^yB3&zH5*dC';
+    const valid = validateEnv({
+      ...baseEnv,
+      NODE_ENV: 'production',
+      DATABASE_URL: prodDb,
+      REDIS_PASSWORD: prodRedis,
+      JWT_ACCESS_SECRET: prodAccess,
+      JWT_REFRESH_SECRET: prodRefresh,
+      APP_WEB_URL: 'https://erp.acme-corp.com',
+      CORS_ORIGINS: 'https://erp.acme-corp.com',
+      COOKIE_SECURE: 'true',
+      SWAGGER_ENABLED: 'false',
+      PLATFORM_ADMIN_BOOTSTRAP_SECRET: strongBootstrap,
+    });
+    expect(valid.PLATFORM_ADMIN_BOOTSTRAP_SECRET).toBe(strongBootstrap);
   });
 });

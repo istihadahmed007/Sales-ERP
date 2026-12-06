@@ -35,6 +35,9 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   }
 
   async onModuleInit(): Promise<void> {
+    if (process.env.VERCEL) {
+      return;
+    }
     try {
       await this.$connect();
       this.logger.info('PostgreSQL connection established via Prisma');

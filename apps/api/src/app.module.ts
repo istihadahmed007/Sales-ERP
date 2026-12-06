@@ -67,16 +67,23 @@ import { WorkflowsModule } from './modules/workflows/workflows.module';
               generateCorrelationId()
             );
           },
-          redact: {
-            paths: [
-              'req.headers.authorization',
-              'req.headers.cookie',
-              'req.headers["x-api-key"]',
-              'res.headers["set-cookie"]',
-              ...SENSITIVE_LOG_FIELDS.map((field) => `req.body.${field}`),
-            ],
-            censor: '[REDACTED]',
-          },
+            redact: {
+              paths: [
+                'req.headers.authorization',
+                'req.headers.cookie',
+                'req.headers["x-api-key"]',
+                'res.headers["set-cookie"]',
+                ...SENSITIVE_LOG_FIELDS.map((field) => `req.body.${field}`),
+              ],
+              censor: '[REDACTED]',
+            },
+            serializers: {
+              req: (req: { id?: unknown; method?: string; url?: string }) => ({
+                id: req.id,
+                method: req.method,
+                url: typeof req.url === 'string' ? req.url.split('?')[0] : req.url,
+              }),
+            },
           customProps: (req: IncomingMessage) => {
             const ctxReq = req as unknown as RequestWithContext;
             return {

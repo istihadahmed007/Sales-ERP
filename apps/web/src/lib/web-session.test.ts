@@ -581,3 +581,101 @@ test('auth feedback helpers resolve OAuth/session errors, sanitize redirects, an
     resilientMgr.dispose();
   }
 });
+
+test('WebSessionManager prevents post-dispose timer leaks and supports authenticated first-time Platform Super Admin bootstrap', async () => {
+  let scheduledAfterDispose = false;
+  const bootstrapHeaders: Record<string, string> = {};
+
+  const mgr = new WebSessionManager({
+    fetchImpl: async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === '/api/auth/login') {
+        return jsonResponse(200, {
+          success: true,
+          csrfToken: 'csrf-init-1',
+          data: {
+            user: {
+              id: 'u-init',
+              email: 'founder@erp.test',
+              firstName: 'Founder',
+              lastName: 'User',
+              displayName: 'Founder User',
+              avatarUrl: null,
+              emailVerified: true,
+              isPlatformOperator: false,
+            },
+            sessionId: 'sess-init',
+            accessToken: 'at-init',
+            expiresInSeconds: 900,
+            refreshExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          },
+        });
+      }
+      if (url === '/api/auth/platform-admin/bootstrap') {
+        const hdrs = new Headers(init?.headers);
+        bootstrapHeaders.authorization = hdrs.get('authorization') ?? '';
+        bootstrapHeaders.csrf = hdrs.get(WEB_CSRF_HEADER) ?? '';
+        return jsonResponse(200, {
+          success: true,
+          data: {
+            userId: 'u-init',
+            email: 'founder@erp.test',
+            isPlatformOperator: true,
+          },
+        });
+      }
+      return jsonResponse(404, { success: false });
+    },
+    readDocumentCookie: () => `${WEB_CSRF_COOKIE}=csrf-init-1`,
+    scheduleTimer: () => 1 as unknown as ReturnType<typeof setTimeout>,
+    cancelTimer: () => {},
+  });
+
+  const logged = await mgr.login({ email: 'founder@erp.test', password: 'StrongPassword#2026' });
+  assert.equal(logged.ok, true);
+
+  const bootRes = await mgr.initializeFirstPlatformAdmin({
+    bootstrapSecret: 'BootStrap!Strong#Random$Secret998877',
+    reason: 'Initial admin setup',
+  });
+  assert.equal(bootRes.ok, true);
+  assert.equal(bootstrapHeaders.authorization, 'Bearer at-init');
+  assert.equal(bootstrapHeaders.csrf, 'csrf-init-1');
+  assert.equal(mgr.getCurrentSession(), null);
+
+  // Verify disposed manager does not schedule refresh timers when an async refresh completes later
+  const disposedMgr = new WebSessionManager({
+    fetchImpl: async () =>
+      jsonResponse(200, {
+        success: true,
+        csrfToken: 'csrf-late',
+        data: {
+          user: {
+            id: 'u-late',
+            email: 'late@erp.test',
+            firstName: 'Late',
+            lastName: 'User',
+            displayName: 'Late User',
+            avatarUrl: null,
+            emailVerified: true,
+          },
+          sessionId: 'sess-late',
+          accessToken: 'at-late',
+          expiresInSeconds: 900,
+          refreshExpiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+        },
+      }),
+    readDocumentCookie: () => `${WEB_CSRF_COOKIE}=csrf-late`,
+    scheduleTimer: () => {
+      scheduledAfterDispose = true;
+      return 2 as unknown as ReturnType<typeof setTimeout>;
+    },
+    cancelTimer: () => {},
+  });
+
+  const pendingRestore = disposedMgr.restoreSession();
+  disposedMgr.dispose();
+  await pendingRestore;
+  assert.equal(scheduledAfterDispose, false);
+  assert.equal(disposedMgr.getCurrentSession(), null);
+});

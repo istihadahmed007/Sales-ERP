@@ -324,6 +324,21 @@ export const SYSTEM_ROLE_KEYS = {
   STAFF: 'STAFF',
 } as const;
 
+export const GOOGLE_OAUTH_ERROR_CODES = {
+  NOT_CONFIGURED: 'google_not_configured',
+  REDIRECT_MISMATCH: 'google_redirect_mismatch',
+  REDIS_UNAVAILABLE: 'google_redis_unavailable',
+  STATE_INVALID: 'google_state_invalid',
+  CALLBACK_FAILED: 'google_callback_failed',
+  EMAIL_UNVERIFIED: 'google_email_unverified',
+  ACCOUNT_CONFLICT: 'google_account_conflict',
+  ACCOUNT_SUSPENDED: 'account_suspended',
+  CANCELLED: 'google_cancelled',
+} as const;
+
+export type GoogleOAuthErrorCode =
+  (typeof GOOGLE_OAUTH_ERROR_CODES)[keyof typeof GOOGLE_OAUTH_ERROR_CODES];
+
 export const SENSITIVE_LOG_FIELDS = [
   'authorization',
   'cookie',
@@ -334,10 +349,16 @@ export const SENSITIVE_LOG_FIELDS = [
   'newPassword',
   'passwordHash',
   'secret',
+  'clientSecret',
+  'googleClientSecret',
   'token',
   'accessToken',
   'refreshToken',
   'idToken',
   'codeVerifier',
+  'emergencyCode',
+  'emergencyAccessCode',
+  'bootstrapSecret',
+  'platformAdminBootstrapSecret',
   'databaseUrl',
 ] as const;

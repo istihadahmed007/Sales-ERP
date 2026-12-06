@@ -41,7 +41,9 @@ function AdminLoginContent() {
   });
   const [infoMsg, setInfoMsg] = useState<string | null>(() => {
     const reason = searchParams?.get('reason');
-    if (reason === 'signed_out') return resolveAuthNoticeMessage('signed_out');
+    if (reason === 'signed_out' || reason === 'bootstrapped') {
+      return resolveAuthNoticeMessage(reason);
+    }
     return null;
   });
 
@@ -172,6 +174,23 @@ function AdminLoginContent() {
     }
   }
 
+  async function handleInitializePlatformAdmin(bootstrapSecret: string) {
+    const mgr = managerRef.current;
+    if (!mgr) {
+      return { ok: false as const, message: 'Active session manager unavailable' };
+    }
+    const result = await mgr.initializeFirstPlatformAdmin({ bootstrapSecret });
+    if (result.ok) {
+      setUnauthorizedEmail(null);
+      setUnauthorizedReason(null);
+      setErrorMsg(null);
+      setInfoMsg(
+        'Platform Super Admin privileges initialized. Sign in again to open the Admin Console.',
+      );
+    }
+    return result;
+  }
+
   if (checkingSession) {
     return (
       <AuthShell
@@ -195,6 +214,7 @@ function AdminLoginContent() {
         reason={unauthorizedReason}
         onSwitchAccount={() => void handleSwitchAccount()}
         signingOut={signingOut}
+        onInitializePlatformAdmin={handleInitializePlatformAdmin}
       />
     );
   }
@@ -213,7 +233,15 @@ function AdminLoginContent() {
               Go to workspace sign in
             </Link>
           </span>
-          <span>Database-verified operator authorization</span>
+          <div className="flex items-center gap-3">
+            <Link
+              href={`/emergency-access?from=/admin/login&next=${encodeURIComponent(nextPath)}`}
+              className="text-slate-500 underline decoration-slate-300 underline-offset-2 hover:text-slate-700"
+            >
+              Emergency access
+            </Link>
+            <span>Database-verified operator authorization</span>
+          </div>
         </div>
       }
     >

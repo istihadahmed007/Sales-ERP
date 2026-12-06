@@ -1,9 +1,17 @@
 export const AUTH_ERROR_MESSAGES: Record<string, string> = {
+  google_not_configured:
+    'Google sign-in is not configured on the server. Contact an administrator or use another sign-in option.',
+  google_redirect_mismatch:
+    'Google sign-in redirect URI does not match the web callback configuration.',
+  google_redis_unavailable:
+    'Google sign-in state store (Redis) is temporarily unavailable. Please try again shortly.',
+  google_state_invalid:
+    'Your Google sign-in session expired or failed validation. Please start again.',
+  google_callback_failed: 'Google sign-in callback failed. Please try again.',
+  google_email_unverified: 'Your Google account email address must be verified to sign in.',
   google_cancelled: 'Google sign-in was cancelled before completion.',
   google_failed: 'Google sign-in could not be completed. Please try again.',
   google_unavailable: 'Google sign-in is not configured or is temporarily unavailable.',
-  google_state_invalid: 'Your Google sign-in session expired or failed validation. Please start again.',
-  google_email_unverified: 'Your Google account email address must be verified to sign in.',
   google_account_conflict: 'A different Google account is already linked to this email address.',
   account_suspended: 'This account is suspended or locked. Contact an administrator for assistance.',
 };
@@ -19,6 +27,9 @@ export function resolveAuthNoticeMessage(reason: string | null | undefined): str
   if (reason === 'expired') return 'Your session expired or was revoked. Please sign in again.';
   if (reason === 'verified') return 'Your email address has been verified. You can sign in now.';
   if (reason === 'reset') return 'Your password has been updated. Sign in with your new password.';
+  if (reason === 'bootstrapped') {
+    return 'Platform Super Admin privileges initialized. Sign in again to open the Admin Console.';
+  }
   return null;
 }
 

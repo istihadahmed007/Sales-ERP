@@ -4,6 +4,7 @@ import { ProfileController } from './controllers/profile.controller';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { PlatformOperatorGuard } from './guards/platform-operator.guard';
 import { AuthService } from './services/auth.service';
+import { EmergencyAccessService } from './services/emergency-access.service';
 import { GoogleOAuthService } from './services/google-oauth.service';
 import { PasswordHasherService } from './services/password-hasher.service';
 import { ProfileSessionService } from './services/profile-session.service';
@@ -17,6 +18,7 @@ import { TokenService } from './services/token.service';
     TokenService,
     GoogleOAuthService,
     AuthService,
+    EmergencyAccessService,
     ProfileSessionService,
     JwtAuthGuard,
     PlatformOperatorGuard,
@@ -26,6 +28,7 @@ import { TokenService } from './services/token.service';
     TokenService,
     GoogleOAuthService,
     AuthService,
+    EmergencyAccessService,
     JwtAuthGuard,
     PlatformOperatorGuard,
   ],

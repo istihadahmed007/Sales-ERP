@@ -114,6 +114,7 @@ All API variables are validated at startup via [`apps/api/src/config/env.schema.
 | `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET` | API | Dev-only placeholders | Distinct >=32-char HS256 secrets (placeholders rejected in prod) |
 | `JWT_ACCESS_TTL_SECONDS` / `JWT_REFRESH_TTL_SECONDS` | API | `900` / `604800` | Access (15m) & rotating refresh (7d) lifetimes |
 | `COOKIE_SECURE` / `COOKIE_DOMAIN` | API / Web BFF | `false` / `""` | Must enable `COOKIE_SECURE=true` over HTTPS in prod |
+| `EMERGENCY_ACCESS_ENABLED` / `EMERGENCY_ACCESS_CODE` | API | `false` / `""` | Disabled by default; in production automatically stays disabled unless `EMERGENCY_ACCESS_ENABLED=true` and `EMERGENCY_ACCESS_CODE` is a strong non-weak random string (`>= 24` chars) |
 | `ERROR_MONITORING_WEBHOOK_URL` / `SLOW_REQUEST_THRESHOLD_MS` | API | `""` / `1000` | Optional 5xx alert webhook & slow-request threshold |
 | `OTEL_ENABLED` | API | `false` | OpenTelemetry hook |
 | `REQUIRE_LIVE_INFRA_TESTS` | CI / Test | `false` | When `true`, `npm run test:live` fails instead of skipping without PG/Redis |

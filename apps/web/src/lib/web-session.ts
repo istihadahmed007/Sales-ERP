@@ -53,6 +53,7 @@ export class WebSessionManager implements SessionBridge {
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   private lastRefreshError: string | null = null;
   private authChannel: BroadcastChannel | null = null;
+  private disposed = false;
 
   constructor(options: WebSessionManagerOptions = {}) {
     this.usesDefaultFetch = !options.fetchImpl;
@@ -156,6 +157,100 @@ export class WebSessionManager implements SessionBridge {
     return { ok: true, session: active };
   }
 
+  async emergencyLogin(input: {
+    email: string;
+    emergencyCode: string;
+    deviceName: string;
+    deviceType?: string;
+  }): Promise<
+    | { ok: true; session: ActiveWebSession; remediationRequired: boolean }
+    | { ok: false; message: string }
+  > {
+    const res = await this.fetchImpl('/api/auth/emergency-access', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: input.email,
+        emergencyCode: input.emergencyCode,
+        deviceName: input.deviceName,
+        deviceType: input.deviceType ?? 'WEB',
+      }),
+    });
+
+    const json = (await res.json().catch(() => null)) as {
+      success?: boolean;
+      csrfToken?: string;
+      data?: AuthSessionResponse;
+      error?: { message?: string };
+    } | null;
+
+    if (!res.ok || !json?.success || !json.data) {
+      return {
+        ok: false,
+        message: json?.error?.message || `Emergency access failed (HTTP ${res.status})`,
+      };
+    }
+
+    if (json.csrfToken) {
+      this.csrfToken = json.csrfToken;
+    }
+
+    this.lastRefreshError = null;
+    const active = this.commitSession(json.data);
+    return {
+      ok: true,
+      session: active,
+      remediationRequired: Boolean(json.data.remediationRequired ?? true),
+    };
+  }
+
+  async initializeFirstPlatformAdmin(input: {
+    bootstrapSecret: string;
+    reason?: string;
+  }): Promise<{ ok: true; email: string } | { ok: false; message: string }> {
+    const accessToken = this.session?.accessToken;
+    if (!accessToken) {
+      return {
+        ok: false,
+        message: 'Sign in with your verified account before initializing Platform Super Admin.',
+      };
+    }
+
+    const csrf = await this.ensureCsrfToken();
+    const res = await this.fetchImpl('/api/auth/platform-admin/bootstrap', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+        ...(csrf ? { [WEB_CSRF_HEADER]: csrf } : {}),
+      },
+      body: JSON.stringify({
+        bootstrapSecret: input.bootstrapSecret,
+        ...(input.reason?.trim() ? { reason: input.reason.trim() } : {}),
+      }),
+    });
+
+    const json = (await res.json().catch(() => null)) as {
+      success?: boolean;
+      data?: { email?: string };
+      error?: { message?: string };
+    } | null;
+
+    if (!res.ok || !json?.success) {
+      return {
+        ok: false,
+        message: json?.error?.message || `Platform Super Admin initialization failed (HTTP ${res.status})`,
+      };
+    }
+
+    const promotedEmail = json.data?.email || this.session?.user.email || '';
+    this.clearLocalSession();
+    this.csrfToken = null;
+    return { ok: true, email: promotedEmail };
+  }
+
   async restoreSession(): Promise<ActiveWebSession | null> {
     return this.refreshSession();
   }
@@ -172,6 +267,9 @@ export class WebSessionManager implements SessionBridge {
 
     if (this.usesDefaultFetch && sharedBrowserRefresh) {
       const joined = await sharedBrowserRefresh;
+      if (this.disposed) {
+        return null;
+      }
       if (joined) {
         this.lastRefreshError = null;
         return this.commitSession(joined);
@@ -274,6 +372,7 @@ export class WebSessionManager implements SessionBridge {
   }
 
   dispose(): void {
+    this.disposed = true;
     if (this.refreshTimer) {
       this.cancelTimer(this.refreshTimer);
       this.refreshTimer = null;
@@ -298,6 +397,9 @@ export class WebSessionManager implements SessionBridge {
       refreshExpiresAt: data.refreshExpiresAt,
       accessTokenExpiresAtMs: this.now() + ttlMs,
     };
+    if (this.disposed) {
+      return next;
+    }
     this.session = next;
     this.scheduleNextRefresh(ttlMs);
     this.onSessionChanged?.(next);
@@ -310,10 +412,15 @@ export class WebSessionManager implements SessionBridge {
       this.refreshTimer = null;
     }
     this.session = null;
-    this.onSessionChanged?.(null, notice);
+    if (!this.disposed) {
+      this.onSessionChanged?.(null, notice);
+    }
   }
 
   private scheduleNextRefresh(ttlMs: number): void {
+    if (this.disposed) {
+      return;
+    }
     if (this.refreshTimer) {
       this.cancelTimer(this.refreshTimer);
       this.refreshTimer = null;

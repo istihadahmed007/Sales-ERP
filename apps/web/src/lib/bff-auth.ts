@@ -18,7 +18,23 @@ export function generateCsrfToken(): string {
   return crypto.randomBytes(24).toString('hex');
 }
 
-export function buildForwardClientHeaders(req: Request): Record<string, string> {
+export function getOrCreateRequestId(req: Request): string {
+  const incoming = req.headers.get('x-request-id')?.trim();
+  if (incoming && incoming.length <= 128 && !/[\r\n]/.test(incoming)) {
+    return incoming;
+  }
+  return crypto.randomUUID();
+}
+
+export function isHttpsRequest(req: Request): boolean {
+  const proto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+  if (proto) {
+    return proto === 'https';
+  }
+  return req.url.startsWith('https://');
+}
+
+export function buildForwardClientHeaders(req: Request, requestId?: string): Record<string, string> {
   const headers: Record<string, string> = {};
   const forwardedFor = req.headers.get('x-forwarded-for') || req.headers.get('x-real-ip');
   if (forwardedFor) {
@@ -28,7 +44,39 @@ export function buildForwardClientHeaders(req: Request): Record<string, string> 
   if (userAgent) {
     headers['user-agent'] = userAgent.slice(0, 512);
   }
+  if (requestId) {
+    headers['x-request-id'] = requestId;
+  }
+  headers['x-forwarded-proto'] = isHttpsRequest(req) ? 'https' : 'http';
+  const origin = req.headers.get('origin');
+  if (origin) {
+    headers.origin = origin.slice(0, 256);
+  }
   return headers;
+}
+
+export function logBffAuthEvent(event: {
+  requestId: string;
+  route: string;
+  status: number;
+  errorCode: string | null;
+  timestamp?: string;
+}): void {
+  const safeEntry = {
+    requestId: event.requestId,
+    route: event.route,
+    status: event.status,
+    errorCode: event.errorCode,
+    timestamp: event.timestamp ?? new Date().toISOString(),
+  };
+  const serialized = JSON.stringify(safeEntry);
+  if (event.status >= 500) {
+    console.error(serialized);
+  } else if (event.status >= 400 || event.errorCode) {
+    console.warn(serialized);
+  } else {
+    console.info(serialized);
+  }
 }
 
 export function serializeCookie(
@@ -68,9 +116,23 @@ export function parseCookies(cookieHeader: string | null | undefined): Record<st
 export function getExpectedRequestOrigin(req: Request): string {
   const forwardedHost = req.headers.get('x-forwarded-host')?.split(',')[0]?.trim();
   const host = forwardedHost || req.headers.get('host');
-  const forwardedProto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim();
+  const forwardedProto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
   if (host) {
-    const proto = forwardedProto || (req.url.startsWith('https://') ? 'https' : 'http');
+    let proto = forwardedProto;
+    if (!proto) {
+      if (req.url.startsWith('https://')) {
+        proto = 'https';
+      } else if (
+        process.env.NODE_ENV === 'production' &&
+        !host.startsWith('localhost') &&
+        !host.startsWith('127.0.0.1') &&
+        process.env.APP_WEB_URL?.startsWith('https://')
+      ) {
+        proto = 'https';
+      } else {
+        proto = 'http';
+      }
+    }
     return `${proto}://${host}`;
   }
   return new URL(req.url).origin;
@@ -338,6 +400,7 @@ export async function forwardPublicAuthPost(
 
 export const WEB_GOOGLE_STATE_COOKIE = 'sf_google_oauth_state';
 export const WEB_GOOGLE_CONTEXT_COOKIE = 'sf_google_oauth_ctx';
+export const GOOGLE_OAUTH_CALLBACK_PATH = '/api/auth/google/callback';
 export const GOOGLE_OAUTH_STATE_TTL_SECONDS = 600;
 
 export function normalizeSafeAppRedirectPath(
@@ -361,12 +424,14 @@ export function normalizeGoogleAuthLoginPath(raw: string | null | undefined): '/
 }
 
 export function buildGoogleOAuthStateCookie(req: Request, state: string): string {
+  const expires = new Date(Date.now() + GOOGLE_OAUTH_STATE_TTL_SECONDS * 1000);
   return serializeCookie(WEB_GOOGLE_STATE_COOKIE, state, {
     httpOnly: true,
     secure: shouldUseSecureCookies(req),
     sameSite: 'Lax',
-    path: '/api/auth/google',
+    path: GOOGLE_OAUTH_CALLBACK_PATH,
     maxAge: GOOGLE_OAUTH_STATE_TTL_SECONDS,
+    expires,
   });
 }
 
@@ -375,7 +440,7 @@ export function buildClearGoogleOAuthStateCookie(req: Request): string {
     httpOnly: true,
     secure: shouldUseSecureCookies(req),
     sameSite: 'Lax',
-    path: '/api/auth/google',
+    path: GOOGLE_OAUTH_CALLBACK_PATH,
     maxAge: 0,
     expires: new Date(0),
   });
@@ -385,12 +450,14 @@ export function buildGoogleOAuthContextCookie(
   req: Request,
   context: { from: '/login' | '/admin/login' | '/'; next: string },
 ): string {
+  const expires = new Date(Date.now() + GOOGLE_OAUTH_STATE_TTL_SECONDS * 1000);
   return serializeCookie(WEB_GOOGLE_CONTEXT_COOKIE, JSON.stringify(context), {
     httpOnly: true,
     secure: shouldUseSecureCookies(req),
     sameSite: 'Lax',
-    path: '/api/auth/google',
+    path: GOOGLE_OAUTH_CALLBACK_PATH,
     maxAge: GOOGLE_OAUTH_STATE_TTL_SECONDS,
+    expires,
   });
 }
 
@@ -399,7 +466,7 @@ export function buildClearGoogleOAuthContextCookie(req: Request): string {
     httpOnly: true,
     secure: shouldUseSecureCookies(req),
     sameSite: 'Lax',
-    path: '/api/auth/google',
+    path: GOOGLE_OAUTH_CALLBACK_PATH,
     maxAge: 0,
     expires: new Date(0),
   });
@@ -471,14 +538,469 @@ export async function coalesceRefreshRequest(
   return promise;
 }
 
-export function mapGoogleCallbackErrorCode(status: number, message?: string | null): string {
+export function mapGoogleStartErrorCode(
+  status: number,
+  message?: string | null,
+  upstreamCode?: string | null,
+): string {
+  const normalizedCode = typeof upstreamCode === 'string' ? upstreamCode.trim().toLowerCase() : '';
+  if (
+    normalizedCode === 'google_not_configured' ||
+    normalizedCode === 'google_redirect_mismatch' ||
+    normalizedCode === 'google_redis_unavailable' ||
+    normalizedCode === 'google_state_invalid' ||
+    normalizedCode === 'google_callback_failed'
+  ) {
+    return normalizedCode;
+  }
+  if (message) {
+    if (/redis/i.test(message)) return 'google_redis_unavailable';
+    if (/redirect/i.test(message)) return 'google_redirect_mismatch';
+    if (/not configured|client_id|client id|client_secret|client secret/i.test(message)) {
+      return 'google_not_configured';
+    }
+  }
+  if (status === 400) return 'google_redirect_mismatch';
+  if (status === 503) return 'google_not_configured';
+  return 'google_callback_failed';
+}
+
+export function mapGoogleCallbackErrorCode(
+  status: number,
+  message?: string | null,
+  upstreamCode?: string | null,
+): string {
+  const normalizedCode = typeof upstreamCode === 'string' ? upstreamCode.trim().toLowerCase() : '';
+  if (
+    normalizedCode === 'google_not_configured' ||
+    normalizedCode === 'google_redirect_mismatch' ||
+    normalizedCode === 'google_redis_unavailable' ||
+    normalizedCode === 'google_state_invalid' ||
+    normalizedCode === 'google_callback_failed' ||
+    normalizedCode === 'google_email_unverified' ||
+    normalizedCode === 'google_account_conflict' ||
+    normalizedCode === 'account_suspended'
+  ) {
+    return normalizedCode;
+  }
+
   if (status === 403) return 'account_suspended';
   if (status === 409) return 'google_account_conflict';
-  if (status === 400) return 'google_state_invalid';
-  if (status === 503 || status >= 500) return 'google_unavailable';
+  if (status === 400) {
+    if (message && /redirect/i.test(message)) return 'google_redirect_mismatch';
+    return 'google_state_invalid';
+  }
+  if (status === 503 || status >= 500) {
+    if (message && /redis/i.test(message)) return 'google_redis_unavailable';
+    if (message && /not configured|client/i.test(message)) return 'google_not_configured';
+    if (message && /redirect/i.test(message)) return 'google_redirect_mismatch';
+    if (message === 'Unavailable') return 'google_unavailable';
+    return 'google_callback_failed';
+  }
   if (status === 401) {
     if (message && /verified/i.test(message)) return 'google_email_unverified';
-    if (message && /nonce/i.test(message)) return 'google_state_invalid';
+    if (message && /nonce|state/i.test(message)) return 'google_state_invalid';
+    if (message && /redirect/i.test(message)) return 'google_redirect_mismatch';
   }
-  return 'google_failed';
+  return 'google_callback_failed';
+}
+
+export interface BffRedirectResult {
+  location: string;
+  status: 303;
+  headers: Record<string, string>;
+  setCookies: string[];
+}
+
+function buildLoginErrorRedirectResult(
+  req: Request,
+  from: '/login' | '/admin/login' | '/',
+  next: string,
+  errorCode: string,
+  requestId: string,
+): BffRedirectResult {
+  const destination = new URL(from, getExpectedRequestOrigin(req));
+  destination.searchParams.set('auth_error', errorCode);
+  const defaultNext = from === '/admin/login' ? '/admin' : '/';
+  if (next && next !== defaultNext) {
+    destination.searchParams.set('next', next);
+  }
+  return {
+    location: destination.toString(),
+    status: 303,
+    headers: {
+      'Cache-Control': 'no-store',
+      'Referrer-Policy': 'no-referrer',
+      'x-request-id': requestId,
+    },
+    setCookies: [buildClearGoogleOAuthStateCookie(req), buildClearGoogleOAuthContextCookie(req)],
+  };
+}
+
+export async function executeGoogleOAuthStart(
+  req: Request,
+  fetchImpl: typeof fetch = fetch,
+): Promise<BffRedirectResult> {
+  const requestId = getOrCreateRequestId(req);
+  const route = '/api/auth/google';
+  const reqUrl = new URL(req.url);
+  const from = normalizeGoogleAuthLoginPath(reqUrl.searchParams.get('from'));
+  const defaultNext = from === '/admin/login' ? '/admin' : '/';
+  const next = normalizeSafeAppRedirectPath(reqUrl.searchParams.get('next'), defaultNext);
+
+  try {
+    const upstream = await fetchImpl(buildServerApiUrl('/api/v1/auth/oauth/google'), {
+      method: 'GET',
+      headers: buildForwardClientHeaders(req, requestId),
+      cache: 'no-store',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(15_000),
+    });
+
+    const payload = (await upstream.json().catch(() => null)) as {
+      success?: boolean;
+      data?: { authorizationUrl?: string; state?: string };
+      error?: { code?: string; message?: string };
+    } | null;
+
+    const authorizationUrl = payload?.data?.authorizationUrl;
+    const state = payload?.data?.state;
+
+    if (!upstream.ok || !payload?.success || !authorizationUrl || !state) {
+      const errorCode = mapGoogleStartErrorCode(
+        upstream.status || 502,
+        payload?.error?.message,
+        payload?.error?.code,
+      );
+      logBffAuthEvent({ requestId, route, status: upstream.status || 502, errorCode });
+      return buildLoginErrorRedirectResult(req, from, next, errorCode, requestId);
+    }
+
+    let googleUrl: URL;
+    try {
+      googleUrl = new URL(authorizationUrl);
+    } catch {
+      logBffAuthEvent({ requestId, route, status: 502, errorCode: 'google_callback_failed' });
+      return buildLoginErrorRedirectResult(req, from, next, 'google_callback_failed', requestId);
+    }
+
+    if (
+      googleUrl.origin !== 'https://accounts.google.com' ||
+      googleUrl.pathname !== '/o/oauth2/v2/auth' ||
+      googleUrl.searchParams.get('state') !== state
+    ) {
+      logBffAuthEvent({ requestId, route, status: 502, errorCode: 'google_callback_failed' });
+      return buildLoginErrorRedirectResult(req, from, next, 'google_callback_failed', requestId);
+    }
+
+    const redirectUriParam = googleUrl.searchParams.get('redirect_uri') ?? '';
+    let redirectMismatch = false;
+    try {
+      const parsedRedirectUri = new URL(redirectUriParam);
+      const expectedOrigin = getExpectedRequestOrigin(req);
+      if (
+        parsedRedirectUri.pathname !== GOOGLE_OAUTH_CALLBACK_PATH ||
+        parsedRedirectUri.origin !== expectedOrigin
+      ) {
+        redirectMismatch = true;
+      }
+    } catch {
+      redirectMismatch = true;
+    }
+
+    if (redirectMismatch) {
+      logBffAuthEvent({ requestId, route, status: 400, errorCode: 'google_redirect_mismatch' });
+      return buildLoginErrorRedirectResult(req, from, next, 'google_redirect_mismatch', requestId);
+    }
+
+    logBffAuthEvent({ requestId, route, status: 303, errorCode: null });
+    return {
+      location: googleUrl.toString(),
+      status: 303,
+      headers: {
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
+        'x-request-id': requestId,
+      },
+      setCookies: [
+        buildGoogleOAuthStateCookie(req, state),
+        buildGoogleOAuthContextCookie(req, { from, next }),
+      ],
+    };
+  } catch {
+    logBffAuthEvent({ requestId, route, status: 503, errorCode: 'google_callback_failed' });
+    return buildLoginErrorRedirectResult(req, from, next, 'google_callback_failed', requestId);
+  }
+}
+
+export async function executeGoogleOAuthCallback(
+  req: Request,
+  fetchImpl: typeof fetch = fetch,
+): Promise<BffRedirectResult> {
+  const requestId = getOrCreateRequestId(req);
+  const route = '/api/auth/google/callback';
+  const requestUrl = new URL(req.url);
+  const cookieHeader = req.headers.get('cookie');
+  const { from, next } = readGoogleOAuthContextCookie(cookieHeader);
+
+  const providerError = requestUrl.searchParams.get('error');
+  const code = requestUrl.searchParams.get('code');
+  const state = requestUrl.searchParams.get('state');
+
+  if (providerError) {
+    const errorCode =
+      providerError === 'access_denied'
+        ? 'google_cancelled'
+        : providerError === 'redirect_uri_mismatch'
+          ? 'google_redirect_mismatch'
+          : 'google_callback_failed';
+    logBffAuthEvent({ requestId, route, status: 400, errorCode });
+    return buildLoginErrorRedirectResult(req, from, next, errorCode, requestId);
+  }
+
+  if (!code || !state || code.length > 4096 || state.length > 256) {
+    const errorCode = !state ? 'google_state_invalid' : 'google_callback_failed';
+    logBffAuthEvent({ requestId, route, status: 400, errorCode });
+    return buildLoginErrorRedirectResult(req, from, next, errorCode, requestId);
+  }
+
+  if (!validateGoogleOAuthState(cookieHeader, state)) {
+    logBffAuthEvent({ requestId, route, status: 400, errorCode: 'google_state_invalid' });
+    return buildLoginErrorRedirectResult(req, from, next, 'google_state_invalid', requestId);
+  }
+
+  try {
+    const callbackUrl = new URL(buildServerApiUrl('/api/v1/auth/oauth/google/callback'));
+    callbackUrl.searchParams.set('code', code);
+    callbackUrl.searchParams.set('state', state);
+
+    const upstream = await fetchImpl(callbackUrl.toString(), {
+      method: 'GET',
+      headers: buildForwardClientHeaders(req, requestId),
+      cache: 'no-store',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(20_000),
+    });
+
+    const payload = (await upstream.json().catch(() => null)) as {
+      success?: boolean;
+      data?: Record<string, unknown>;
+      error?: { code?: string; message?: string };
+    } | null;
+
+    const auth = payload?.data;
+    const refreshToken = typeof auth?.refreshToken === 'string' ? auth.refreshToken : '';
+    const refreshExpiresAt =
+      typeof auth?.refreshExpiresAt === 'string' ? auth.refreshExpiresAt : '';
+
+    if (!upstream.ok || !payload?.success || !refreshToken || !refreshExpiresAt) {
+      const errorCode = mapGoogleCallbackErrorCode(
+        upstream.status || 502,
+        payload?.error?.message,
+        payload?.error?.code,
+      );
+      logBffAuthEvent({ requestId, route, status: upstream.status || 502, errorCode });
+      return buildLoginErrorRedirectResult(req, from, next, errorCode, requestId);
+    }
+
+    const csrfToken = generateCsrfToken();
+    const destination = new URL(next, getExpectedRequestOrigin(req));
+    logBffAuthEvent({ requestId, route, status: 303, errorCode: null });
+
+    return {
+      location: destination.toString(),
+      status: 303,
+      headers: {
+        'Cache-Control': 'no-store',
+        'Referrer-Policy': 'no-referrer',
+        'x-request-id': requestId,
+      },
+      setCookies: [
+        buildClearGoogleOAuthStateCookie(req),
+        buildClearGoogleOAuthContextCookie(req),
+        ...buildAuthSessionCookies(req, refreshToken, refreshExpiresAt, csrfToken),
+      ],
+    };
+  } catch {
+    logBffAuthEvent({ requestId, route, status: 503, errorCode: 'google_callback_failed' });
+    return buildLoginErrorRedirectResult(req, from, next, 'google_callback_failed', requestId);
+  }
+}
+
+export interface BffJsonResult {
+  status: number;
+  body: Record<string, unknown>;
+  headers: Record<string, string>;
+  setCookies: string[];
+}
+
+export async function executeEmergencyAccessPost(
+  req: Request,
+  fetchImpl: typeof fetch = fetch,
+): Promise<BffJsonResult> {
+  const requestId = getOrCreateRequestId(req);
+  const route = '/api/auth/emergency-access';
+
+  const originCheck = assertSameOriginRequest(req);
+  if (!originCheck.ok) {
+    logBffAuthEvent({ requestId, route, status: 403, errorCode: 'cross_origin_rejected' });
+    return {
+      status: 403,
+      body: {
+        success: false,
+        error: { code: 'FORBIDDEN', message: originCheck.message, statusCode: 403 },
+      },
+      headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+      setCookies: [],
+    };
+  }
+
+  if (process.env.NODE_ENV === 'production' && !isHttpsRequest(req)) {
+    logBffAuthEvent({ requestId, route, status: 403, errorCode: 'https_required' });
+    return {
+      status: 403,
+      body: {
+        success: false,
+        error: {
+          code: 'FORBIDDEN',
+          message: 'HTTPS is required for emergency access in production',
+          statusCode: 403,
+        },
+      },
+      headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+      setCookies: [],
+    };
+  }
+
+  let parsedBody: Record<string, unknown> | null = null;
+  try {
+    const raw: unknown = await req.json();
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      parsedBody = raw as Record<string, unknown>;
+    }
+  } catch {
+    parsedBody = null;
+  }
+
+  const email = typeof parsedBody?.email === 'string' ? parsedBody.email.trim().toLowerCase() : '';
+  const emergencyCode =
+    typeof parsedBody?.emergencyCode === 'string' ? parsedBody.emergencyCode : '';
+  const deviceName =
+    typeof parsedBody?.deviceName === 'string' ? parsedBody.deviceName.trim() : '';
+  const deviceType = typeof parsedBody?.deviceType === 'string' ? parsedBody.deviceType : 'WEB';
+
+  if (!email || !emergencyCode.trim() || !deviceName) {
+    logBffAuthEvent({ requestId, route, status: 400, errorCode: 'validation_error' });
+    return {
+      status: 400,
+      body: {
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Email, emergency code, and device name are required',
+          statusCode: 400,
+        },
+      },
+      headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+      setCookies: [],
+    };
+  }
+
+  let upstream: Response;
+  try {
+    upstream = await fetchImpl(buildServerApiUrl('/api/v1/auth/emergency-access'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...buildForwardClientHeaders(req, requestId),
+      },
+      body: JSON.stringify({
+        email,
+        emergencyCode,
+        deviceName,
+        deviceType,
+      }),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch {
+    logBffAuthEvent({ requestId, route, status: 503, errorCode: 'service_unavailable' });
+    return {
+      status: 503,
+      body: {
+        success: false,
+        error: {
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Authentication service is temporarily unreachable',
+          statusCode: 503,
+        },
+      },
+      headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+      setCookies: [],
+    };
+  }
+
+  const payload = (await upstream.json().catch(() => null)) as {
+    success?: boolean;
+    data?: Record<string, unknown>;
+    error?: { code?: string; message?: string; statusCode?: number };
+  } | null;
+
+  if (!upstream.ok || !payload?.success || !payload.data) {
+    const status = upstream.status || 401;
+    const errorCode =
+      typeof payload?.error?.code === 'string' ? payload.error.code.toLowerCase() : `http_${status}`;
+    logBffAuthEvent({ requestId, route, status, errorCode });
+    return {
+      status,
+      body: payload ?? {
+        success: false,
+        error: {
+          code: 'UNAUTHORIZED',
+          message: 'Emergency access authentication failed',
+          statusCode: status,
+        },
+      },
+      headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+      setCookies: [],
+    };
+  }
+
+  const authData = payload.data;
+  const refreshToken = typeof authData.refreshToken === 'string' ? authData.refreshToken : '';
+  const refreshExpiresAt =
+    typeof authData.refreshExpiresAt === 'string'
+      ? authData.refreshExpiresAt
+      : new Date(Date.now() + 604800_000).toISOString();
+
+  if (!refreshToken) {
+    logBffAuthEvent({ requestId, route, status: 502, errorCode: 'invalid_session_payload' });
+    return {
+      status: 502,
+      body: {
+        success: false,
+        error: {
+          code: 'BAD_GATEWAY',
+          message: 'Upstream authentication response missing refresh token',
+          statusCode: 502,
+        },
+      },
+      headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+      setCookies: [],
+    };
+  }
+
+  const csrfToken = generateCsrfToken();
+  logBffAuthEvent({ requestId, route, status: 200, errorCode: null });
+
+  return {
+    status: 200,
+    body: {
+      ...payload,
+      csrfToken,
+      data: sanitizeAuthPayloadForBrowser(authData),
+    },
+    headers: { 'Cache-Control': 'no-store', 'x-request-id': requestId },
+    setCookies: buildAuthSessionCookies(req, refreshToken, refreshExpiresAt, csrfToken),
+  };
 }

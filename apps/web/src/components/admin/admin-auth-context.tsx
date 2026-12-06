@@ -1,6 +1,14 @@
 'use client';
 
-import { AlertTriangle, ArrowLeft, Loader2, LogOut, RefreshCw, ShieldAlert } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  KeyRound,
+  Loader2,
+  LogOut,
+  RefreshCw,
+  ShieldAlert,
+} from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
@@ -42,12 +50,37 @@ export function AdminUnauthorizedScreen({
   reason,
   onSwitchAccount,
   signingOut = false,
+  onInitializePlatformAdmin,
 }: {
   email?: string;
   reason?: string | null;
   onSwitchAccount: () => void;
   signingOut?: boolean;
+  onInitializePlatformAdmin?: (
+    bootstrapSecret: string,
+  ) => Promise<{ ok: true; email: string } | { ok: false; message: string }>;
 }) {
+  const [showBootstrap, setShowBootstrap] = useState(false);
+  const [bootstrapSecret, setBootstrapSecret] = useState('');
+  const [bootstrapping, setBootstrapping] = useState(false);
+  const [bootstrapErr, setBootstrapErr] = useState<string | null>(null);
+
+  async function handleBootstrapSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!onInitializePlatformAdmin) return;
+    setBootstrapErr(null);
+    setBootstrapping(true);
+    try {
+      const result = await onInitializePlatformAdmin(bootstrapSecret);
+      setBootstrapSecret('');
+      if (!result.ok) {
+        setBootstrapErr(result.message);
+      }
+    } finally {
+      setBootstrapping(false);
+    }
+  }
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-slate-950 px-4 py-12">
       <div
@@ -92,6 +125,53 @@ export function AdminUnauthorizedScreen({
             <span>{signingOut ? 'Signing out...' : 'Sign out & switch account'}</span>
           </button>
         </div>
+
+        {onInitializePlatformAdmin && (
+          <div className="mt-6 border-t border-slate-800 pt-4">
+            <button
+              type="button"
+              onClick={() => {
+                setShowBootstrap((prev) => !prev);
+                setBootstrapErr(null);
+              }}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-400 hover:text-teal-300"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span>First-time Platform Super Admin setup</span>
+            </button>
+
+            {showBootstrap && (
+              <form onSubmit={(e) => void handleBootstrapSubmit(e)} className="mt-3 space-y-3">
+                <p className="text-xs text-slate-400">
+                  If no Platform Super Admin exists yet and{' '}
+                  <code className="font-mono text-slate-200">PLATFORM_ADMIN_BOOTSTRAP_SECRET</code>{' '}
+                  is configured on the API, enter it below to initialize your current verified
+                  account, then unset the variable after setup.
+                </p>
+                {bootstrapErr && (
+                  <div className="rounded-lg border border-rose-500/40 bg-rose-950/60 px-3 py-2 text-xs text-rose-200">
+                    {bootstrapErr}
+                  </div>
+                )}
+                <input
+                  type="password"
+                  required
+                  value={bootstrapSecret}
+                  onChange={(e) => setBootstrapSecret(e.target.value)}
+                  placeholder="Enter server PLATFORM_ADMIN_BOOTSTRAP_SECRET"
+                  className="h-10 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 text-xs text-white placeholder-slate-500 focus:border-teal-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={bootstrapping}
+                  className="inline-flex h-9 items-center justify-center rounded-lg bg-teal-600 px-3.5 text-xs font-medium text-white hover:bg-teal-500 disabled:opacity-60"
+                >
+                  {bootstrapping ? 'Initializing...' : 'Initialize First Super Admin'}
+                </button>
+              </form>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -223,6 +303,24 @@ export function AdminSessionGuard({ children }: { children: React.ReactNode }) {
     };
   }, [redirectToLogin, verifySessionAgainstBackend]);
 
+  const handleInitializePlatformAdmin = useCallback(
+    async (bootstrapSecret: string) => {
+      const mgr = managerRef.current;
+      if (!mgr) {
+        return { ok: false as const, message: 'Active session manager unavailable' };
+      }
+      const result = await mgr.initializeFirstPlatformAdmin({ bootstrapSecret });
+      if (result.ok) {
+        setSession(null);
+        setOperatorProfile(null);
+        setGateState('unauthenticated');
+        redirectToLogin('bootstrapped');
+      }
+      return result;
+    },
+    [redirectToLogin],
+  );
+
   if (gateState === 'checking' || gateState === 'unauthenticated') {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-950 px-4 text-slate-200">
@@ -248,6 +346,7 @@ export function AdminSessionGuard({ children }: { children: React.ReactNode }) {
         reason={gateMessage}
         onSwitchAccount={() => void logout()}
         signingOut={switchingAccount}
+        onInitializePlatformAdmin={handleInitializePlatformAdmin}
       />
     );
   }

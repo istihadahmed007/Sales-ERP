@@ -5,8 +5,17 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+
+const WEAK_EMERGENCY_CODE_SHA256 = new Set([
+  '998bae6a40b82ac12dd182fbb3bd6bbbc49809216aa316afdda461dbb0a8e5df',
+  '03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4',
+  '5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8',
+  '8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918',
+  '057ba03d6c44104863dc7361fe4578965d1887360f90a0895882e58a6248fc86',
+]);
 
 const FORBIDDEN_SECRET_PATTERNS = [
   'replace_with',
@@ -25,9 +34,25 @@ const FORBIDDEN_SECRET_PATTERNS = [
   '3b7c2f8a1e9d4065',
   '9a7c4e1b8f2d6a03',
   '4f2b8d6e0a1c9e3b',
+  'your_web_domain',
+  'your_api_domain',
   'example',
   'postgres:postgres',
 ];
+
+function isStrongProdEmergencyCode(value) {
+  if (!value || typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed.length < 24 || /^\d+$/.test(trimmed)) return false;
+  const hash = crypto.createHash('sha256').update(trimmed.toLowerCase(), 'utf8').digest('hex');
+  if (WEAK_EMERGENCY_CODE_SHA256.has(hash)) return false;
+  if (hasWeakOrPlaceholderSecret(trimmed)) return false;
+  const lower = trimmed.toLowerCase();
+  if (['password', 'admin', 'qwerty', 'letmein', '1234', '0000', 'default', 'secret'].some((w) => lower.includes(w))) {
+    return false;
+  }
+  return new Set(trimmed).size >= 10;
+}
 
 export function hasWeakOrPlaceholderSecret(value) {
   if (!value || typeof value !== 'string') return true;
@@ -225,33 +250,62 @@ export function validateProductionEnv(env, options = {}) {
   const corsOk =
     corsOrigins.length > 0 &&
     !corsOrigins.includes('*') &&
-    corsOrigins.every(
-      (o) =>
-        o.startsWith('https://') &&
-        !o.includes('localhost') &&
-        !o.includes('127.0.0.1') &&
-        !o.toLowerCase().includes('.example.'),
-    );
+    corsOrigins.every((o) => {
+      if (o.endsWith('/')) return false;
+      try {
+        const parsedOrigin = new URL(o);
+        return (
+          parsedOrigin.protocol === 'https:' &&
+          parsedOrigin.origin === o &&
+          !o.includes('localhost') &&
+          !o.includes('127.0.0.1') &&
+          !o.toLowerCase().includes('.example.') &&
+          !o.toLowerCase().includes('your_web_domain')
+        );
+      } catch {
+        return false;
+      }
+    });
   recordCheck(
     'CORS_ORIGINS',
     corsOk,
     corsOk
       ? `${corsOrigins.length} strict HTTPS origin(s) configured`
-      : 'must list explicit non-localhost HTTPS production origins (no *, no .example.)',
+      : 'must list explicit non-localhost HTTPS production origins without trailing slashes (no *, no .example.)',
   );
 
   for (const urlKey of ['APP_WEB_URL', 'NEXT_PUBLIC_API_URL']) {
     const val = (env[urlKey] ?? '').trim();
     const ok =
       val.startsWith('https://') &&
+      !val.endsWith('/') &&
       !val.includes('localhost') &&
       !val.includes('127.0.0.1') &&
-      !val.toLowerCase().includes('.example.');
+      !val.toLowerCase().includes('.example.') &&
+      !val.toLowerCase().includes('your_web_domain') &&
+      !val.toLowerCase().includes('your_api_domain');
     recordCheck(
       urlKey,
       ok,
-      ok ? val : `must be an explicit HTTPS non-example production URL (got "${val || 'unset'}")`,
+      ok ? val : `must be an explicit HTTPS non-example production URL without trailing slash (got "${val || 'unset'}")`,
     );
+  }
+
+  const appWebUrlVal = (env.APP_WEB_URL ?? '').trim();
+  if (corsOk && appWebUrlVal.startsWith('https://')) {
+    try {
+      const webOrigin = new URL(appWebUrlVal).origin;
+      const matchesCors = corsOrigins.includes(webOrigin);
+      recordCheck(
+        'CORS_APP_WEB_ORIGIN',
+        matchesCors,
+        matchesCors
+          ? `CORS_ORIGINS includes exact APP_WEB_URL origin (${webOrigin})`
+          : `CORS_ORIGINS must include exact APP_WEB_URL origin (${webOrigin}) without trailing slash`,
+      );
+    } catch {
+      // Handled above
+    }
   }
 
   const googleId = (env.GOOGLE_OAUTH_CLIENT_ID ?? '').trim();
@@ -272,11 +326,19 @@ export function validateProductionEnv(env, options = {}) {
     let googleRedirectOk = false;
     try {
       const parsedRedirect = new URL(googleRedirect);
+      const expectedWebOrigin = appWebUrlVal.startsWith('https://')
+        ? new URL(appWebUrlVal).origin
+        : null;
       googleRedirectOk =
         parsedRedirect.protocol === 'https:' &&
+        parsedRedirect.pathname === '/api/auth/google/callback' &&
+        !parsedRedirect.search &&
+        !parsedRedirect.hash &&
+        (!expectedWebOrigin || parsedRedirect.origin === expectedWebOrigin) &&
         !googleRedirect.includes('localhost') &&
         !googleRedirect.includes('127.0.0.1') &&
-        !googleRedirect.toLowerCase().includes('.example.');
+        !googleRedirect.toLowerCase().includes('.example.') &&
+        !googleRedirect.toLowerCase().includes('your_web_domain');
     } catch {
       googleRedirectOk = false;
     }
@@ -284,8 +346,30 @@ export function validateProductionEnv(env, options = {}) {
       'GOOGLE_OAUTH',
       googleCredsOk && googleRedirectOk,
       googleCredsOk && googleRedirectOk
-        ? `configured with HTTPS callback (${googleRedirect})`
-        : 'must use real Google OAuth credentials and an explicit HTTPS non-example callback URL',
+        ? `configured with web callback (${googleRedirect})`
+        : 'must use real Google OAuth credentials and exact HTTPS web callback (/api/auth/google/callback)',
+    );
+  }
+
+  const emergencyEnabled = (env.EMERGENCY_ACCESS_ENABLED ?? 'false').trim().toLowerCase() === 'true';
+  const emergencyCode = (env.EMERGENCY_ACCESS_CODE ?? '').trim();
+  if (!emergencyEnabled) {
+    const codeSafeWhenDisabled = emergencyCode.length === 0 || isStrongProdEmergencyCode(emergencyCode);
+    recordCheck(
+      'EMERGENCY_ACCESS',
+      codeSafeWhenDisabled,
+      codeSafeWhenDisabled
+        ? 'disabled (EMERGENCY_ACCESS_ENABLED=false)'
+        : 'EMERGENCY_ACCESS_CODE must be empty or strong even when disabled',
+    );
+  } else {
+    const strongEmergency = isStrongProdEmergencyCode(emergencyCode);
+    recordCheck(
+      'EMERGENCY_ACCESS',
+      strongEmergency,
+      strongEmergency
+        ? 'enabled with strong high-entropy EMERGENCY_ACCESS_CODE (redacted)'
+        : 'EMERGENCY_ACCESS_ENABLED=true requires a strong random >=24-char EMERGENCY_ACCESS_CODE',
     );
   }
 

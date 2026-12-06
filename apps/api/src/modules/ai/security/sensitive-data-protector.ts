@@ -1,5 +1,5 @@
 const SENSITIVE_KEY_PATTERN =
-  /^(password|passwordhash|secret|signingsecret|token|refreshtoken|apikey|authorization|passportnumber|taxid|bankaccountlast4|ssn|creditcard)$/i;
+  /^(password|passwordhash|secret|clientsecret|signingsecret|token|refreshtoken|accesstoken|idtoken|codeverifier|emergencycode|emergencyaccesscode|bootstrapsecret|platformadminbootstrapsecret|apikey|authorization|passportnumber|taxid|bankaccountlast4|ssn|creditcard)$/i;
 
 const EMAIL_REGEX = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
 const PHONE_REGEX = /(?:\+?\d{1,3}[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}/g;

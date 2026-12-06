@@ -39,6 +39,8 @@ export interface AuthSessionResponse {
   refreshToken?: string;
   expiresInSeconds: number;
   refreshExpiresAt: string;
+  emergencyAccessUsed?: boolean;
+  remediationRequired?: boolean;
 }
 
 export interface BusinessModuleRecord {
@@ -96,13 +98,37 @@ export function getPublicApiRootUrl(): string {
   return v1.replace(/\/api\/v\d+\/?$/, '');
 }
 
+function normalizeServerApiRoot(raw: string): string {
+  return raw.trim().replace(/\/+$/, '').replace(/\/api\/v\d+$/, '');
+}
+
 export function getServerApiRootUrl(): string {
-  const candidate =
-    process.env.API_URL ||
-    process.env.API_INTERNAL_URL ||
-    getPublicApiRootUrl() ||
-    'http://localhost:4000';
-  return candidate.replace(/\/+$/, '');
+  const directCandidate =
+    process.env.API_URL?.trim() || process.env.API_INTERNAL_URL?.trim() || '';
+  if (directCandidate) {
+    return normalizeServerApiRoot(directCandidate);
+  }
+
+  const publicRoot = getPublicApiRootUrl().trim();
+  if (publicRoot) {
+    return publicRoot.replace(/\/+$/, '');
+  }
+
+  if (process.env.VERCEL) {
+    const vercelOrigin =
+      process.env.APP_WEB_URL?.trim() ||
+      process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() ||
+      process.env.VERCEL_URL?.trim() ||
+      '';
+    if (vercelOrigin) {
+      const withProto = vercelOrigin.startsWith('http')
+        ? vercelOrigin
+        : `https://${vercelOrigin}`;
+      return normalizeServerApiRoot(withProto);
+    }
+  }
+
+  return 'http://localhost:4000';
 }
 
 export function buildServerApiUrl(path: string): string {

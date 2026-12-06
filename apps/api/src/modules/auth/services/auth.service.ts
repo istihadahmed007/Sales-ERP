@@ -3,6 +3,7 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import {
@@ -21,7 +22,11 @@ import { AppConfigService } from '../../../config/app-config.service';
 import { PrismaService } from '../../../infrastructure/database/prisma.service';
 import { QueueService } from '../../../infrastructure/queue/queue.service';
 import { AuditService } from '../../audit/audit.service';
-import { LoginDto, RegisterDto, ResetPasswordDto } from '../dto/auth.dto';
+import { LoginDto, PlatformAdminBootstrapDto, RegisterDto, ResetPasswordDto } from '../dto/auth.dto';
+import {
+  bootstrapFirstPlatformAdmin,
+  PlatformBootstrapError,
+} from '../../platform-admin/bootstrap-platform-admin';
 import { GoogleOAuthService, VerifiedGoogleProfile } from './google-oauth.service';
 import { PasswordHasherService } from './password-hasher.service';
 import { TokenService } from './token.service';
@@ -886,11 +891,87 @@ export class AuthService {
     return this.createSessionAndTokens(user, device, meta, 'AUTH_GOOGLE_OAUTH_LOGIN');
   }
 
+  async issueSessionForVerifiedUser(
+    user: User,
+    device: { deviceName?: string; deviceType?: DeviceType },
+    meta: RequestClientMeta,
+    auditAction: string,
+    auditMetadata?: Record<string, unknown>,
+  ): Promise<AuthTokenPairResponse> {
+    return this.createSessionAndTokens(user, device, meta, auditAction, auditMetadata);
+  }
+
+  async bootstrapPlatformAdmin(
+    actor: { userId: string; email: string; sessionId: string },
+    dto: PlatformAdminBootstrapDto,
+    meta: RequestClientMeta & { isHttps?: boolean },
+  ) {
+    if (this.appConfig.isProduction && !meta.isHttps) {
+      throw new ForbiddenException('HTTPS is required to initialize Platform Super Admin');
+    }
+
+    const evaluation = this.appConfig.evaluatePlatformAdminBootstrap();
+    if (!evaluation.enabled || !evaluation.secretHash) {
+      await this.auditService.record({
+        actorUserId: actor.userId,
+        actorSessionId: actor.sessionId,
+        action: 'PLATFORM_OPERATOR_BOOTSTRAP_DENIED',
+        resourceType: 'user',
+        resourceId: actor.userId,
+        outcome: AuditOutcome.DENIED,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        requestId: meta.requestId,
+        metadata: { reasonCode: evaluation.reasonCode },
+      });
+      throw new ServiceUnavailableException({
+        code: evaluation.reasonCode,
+        message: 'First-time Platform Super Admin web initialization is not enabled',
+      });
+    }
+
+    const providedHash = this.hasher.hashToken(dto.bootstrapSecret.trim());
+    if (!this.hasher.timingSafeEqualHex(providedHash, evaluation.secretHash)) {
+      await this.auditService.record({
+        actorUserId: actor.userId,
+        actorSessionId: actor.sessionId,
+        action: 'PLATFORM_OPERATOR_BOOTSTRAP_DENIED',
+        resourceType: 'user',
+        resourceId: actor.userId,
+        outcome: AuditOutcome.DENIED,
+        ipAddress: meta.ipAddress,
+        userAgent: meta.userAgent,
+        requestId: meta.requestId,
+        metadata: { reasonCode: 'invalid_bootstrap_secret' },
+      });
+      throw new UnauthorizedException('Invalid Platform Super Admin bootstrap secret');
+    }
+
+    try {
+      return await bootstrapFirstPlatformAdmin(this.prisma, {
+        email: actor.email,
+        reason: dto.reason?.trim() || 'First-time Platform Super Admin web initialization',
+      });
+    } catch (err) {
+      if (err instanceof PlatformBootstrapError) {
+        if (/already exists/i.test(err.message)) {
+          throw new ConflictException({
+            code: ApiErrorCode.CONFLICT,
+            message: err.message,
+          });
+        }
+        throw new ForbiddenException(err.message);
+      }
+      throw err;
+    }
+  }
+
   private async createSessionAndTokens(
     user: User,
     device: { deviceName?: string; deviceType?: DeviceType },
     meta: RequestClientMeta,
     auditAction: string,
+    auditMetadata?: Record<string, unknown>,
   ): Promise<AuthTokenPairResponse> {
     const sessionId = crypto.randomUUID();
     const familyId = crypto.randomUUID();
@@ -953,6 +1034,7 @@ export class AuthService {
           requestId: meta.requestId,
           metadata: {
             deviceType: device.deviceType ?? DeviceType.UNKNOWN,
+            ...(auditMetadata ?? {}),
           },
         },
         tx,

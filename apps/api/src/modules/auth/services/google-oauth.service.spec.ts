@@ -9,6 +9,10 @@ describe('GoogleOAuthService', () => {
 
   const makeService = (overrides?: {
     isProduction?: boolean;
+    webUrl?: string;
+    googleClientId?: string;
+    googleClientSecret?: string;
+    googleRedirectUri?: string;
     redisClient?: {
       status: string;
       set?: (...args: unknown[]) => Promise<unknown>;
@@ -19,9 +23,19 @@ describe('GoogleOAuthService', () => {
     new GoogleOAuthService(
       {
         isProduction: overrides?.isProduction ?? false,
-        googleClientId: clientId,
-        googleClientSecret: 'test-client-secret',
-        googleRedirectUri: 'http://localhost:3000/api/auth/google/callback',
+        webUrl: overrides?.webUrl,
+        googleClientId:
+          overrides && 'googleClientId' in overrides ? overrides.googleClientId : clientId,
+        googleClientSecret:
+          overrides && 'googleClientSecret' in overrides
+            ? overrides.googleClientSecret
+            : 'test-client-secret',
+        googleRedirectUri:
+          overrides && 'googleRedirectUri' in overrides
+            ? overrides.googleRedirectUri
+            : overrides?.isProduction
+              ? 'https://erp.acme.com/api/auth/google/callback'
+              : 'http://localhost:3000/api/auth/google/callback',
       } as AppConfigService,
       {
         getClient: () => overrides?.redisClient ?? { status: 'end' },
@@ -252,5 +266,65 @@ describe('GoogleOAuthService', () => {
     });
     const lazyStart = await prodLazyRedis.createAuthorizationUrl();
     expect(redisData.has(`oauth:google:state:${lazyStart.state}`)).toBe(true);
+  });
+
+  it('surfaces google_not_configured, google_redirect_mismatch, and google_redis_unavailable error codes without leaking secrets', async () => {
+    const missingSecretService = makeService({ googleClientSecret: undefined });
+    await expect(missingSecretService.createAuthorizationUrl()).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'google_not_configured' }),
+    });
+
+    const apiCallbackService = makeService({
+      isProduction: true,
+      webUrl: 'https://erp.acme.com',
+      googleRedirectUri: 'https://api.acme.com/api/v1/auth/oauth/google/callback',
+    });
+    await expect(apiCallbackService.createAuthorizationUrl()).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'google_redirect_mismatch' }),
+    });
+
+    const prodNoRedis = makeService({
+      isProduction: true,
+      webUrl: 'https://erp.acme.com',
+      googleRedirectUri: 'https://erp.acme.com/api/auth/google/callback',
+      redisClient: { status: 'end' },
+    });
+    await expect(prodNoRedis.createAuthorizationUrl()).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'google_redis_unavailable' }),
+    });
+
+    const redisData = new Map<string, string>();
+    const mismatchTokenSvc = makeService({
+      isProduction: true,
+      webUrl: 'https://erp.acme.com',
+      googleRedirectUri: 'https://erp.acme.com/api/auth/google/callback',
+      redisClient: {
+        status: 'ready',
+        set: async (k: unknown, v: unknown) => {
+          redisData.set(String(k), String(v));
+          return 'OK';
+        },
+        getdel: async (k: unknown) => {
+          const v = redisData.get(String(k)) ?? null;
+          redisData.delete(String(k));
+          return v;
+        },
+      },
+    });
+    const { state } = await mismatchTokenSvc.createAuthorizationUrl();
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: 'redirect_uri_mismatch' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch;
+
+    try {
+      await expect(mismatchTokenSvc.exchangeAuthorizationCode('auth-code', state)).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'google_redirect_mismatch' }),
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

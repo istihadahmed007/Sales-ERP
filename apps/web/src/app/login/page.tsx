@@ -269,9 +269,17 @@ function LoginPageContent() {
               Sign in at Admin Console
             </Link>
           </span>
-          <Link href="/forgot-password" className="text-slate-600 hover:text-slate-900">
-            Reset password
-          </Link>
+          <div className="flex items-center gap-3">
+            <Link
+              href={`/emergency-access?from=/login${nextPath !== '/' ? `&next=${encodeURIComponent(nextPath)}` : ''}`}
+              className="text-slate-500 underline decoration-slate-300 underline-offset-2 hover:text-slate-700"
+            >
+              Emergency access
+            </Link>
+            <Link href="/forgot-password" className="text-slate-600 hover:text-slate-900">
+              Reset password
+            </Link>
+          </div>
         </div>
       }
     >

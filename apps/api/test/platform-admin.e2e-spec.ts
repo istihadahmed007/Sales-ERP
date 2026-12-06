@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import { AppConfigService } from '../src/config/app-config.service';
 import { PrismaService } from '../src/infrastructure/database/prisma.service';
 import { AuthMailJobPayload } from '../src/infrastructure/queue/processors/auth-mailer.processor';
 import { QueueService } from '../src/infrastructure/queue/queue.service';
@@ -298,5 +299,81 @@ describe('Platform Super Admin Auth, Bootstrap & Governance Authorization (e2e)'
       .post('/api/v1/auth/refresh')
       .send({ refreshToken: refreshedAdmin.refreshToken })
       .expect(401);
+  });
+
+  it('enforces fail-closed env-gated first-time web Platform Super Admin initialization', async () => {
+    const server = app.getHttpServer();
+
+    // Unauthenticated call must fail 401
+    await request(server)
+      .post('/api/v1/auth/platform-admin/bootstrap')
+      .send({ bootstrapSecret: 'Some-Bootstrap-Secret-Value-123456' })
+      .expect(401);
+
+    // Owner already authenticated, but bootstrap is disabled by default -> 503
+    const ownerSession = await login('first-tenant-owner@corp.example', 'OwnerStrong#2026');
+    await request(server)
+      .post('/api/v1/auth/platform-admin/bootstrap')
+      .set('Authorization', `Bearer ${ownerSession.accessToken}`)
+      .send({ bootstrapSecret: 'Some-Bootstrap-Secret-Value-123456' })
+      .expect(503);
+
+    // Even when a bootstrap secret is temporarily configured:
+    const bootstrapSecret = 'BootStrap!Strong#Random$Secret998877';
+    const appConfig = app.get(AppConfigService);
+    const spy = jest.spyOn(appConfig, 'platformAdminBootstrapSecret', 'get').mockReturnValue(bootstrapSecret);
+    try {
+      // Wrong secret fails 401
+      await request(server)
+        .post('/api/v1/auth/platform-admin/bootstrap')
+        .set('Authorization', `Bearer ${ownerSession.accessToken}`)
+        .send({ bootstrapSecret: 'Wrong-Bootstrap-Secret-Value-123456' })
+        .expect(401);
+
+      // Reset operators cleanly in memory to verify first-time web bootstrap promotes verified ACTIVE user once
+      for (const u of prisma.state.users) {
+        u.isPlatformOperator = false;
+      }
+
+      const initRes = await request(server)
+        .post('/api/v1/auth/platform-admin/bootstrap')
+        .set('Authorization', `Bearer ${ownerSession.accessToken}`)
+        .send({
+          bootstrapSecret,
+          reason: 'First-time remote initialization',
+        })
+        .expect(200);
+      expect(initRes.body.data.isPlatformOperator).toBe(true);
+      expect(initRes.body.data.email).toBe('first-tenant-owner@corp.example');
+
+      // Pre-promotion token must be revoked (401); re-authenticating grants Platform Admin console access
+      await request(server)
+        .get('/api/v1/platform-admin/me')
+        .set('Authorization', `Bearer ${ownerSession.accessToken}`)
+        .expect(401);
+
+      const elevatedSession = await login('first-tenant-owner@corp.example', 'OwnerStrong#2026');
+      expect(elevatedSession.user.isPlatformOperator).toBe(true);
+      await request(server)
+        .get('/api/v1/platform-admin/me')
+        .set('Authorization', `Bearer ${elevatedSession.accessToken}`)
+        .expect(200);
+
+      // Duplicate call must be refused (409)
+      await request(server)
+        .post('/api/v1/auth/platform-admin/bootstrap')
+        .set('Authorization', `Bearer ${elevatedSession.accessToken}`)
+        .send({ bootstrapSecret })
+        .expect(409);
+
+      // 6th call within 15 minutes hits strict brute-force rate limit (429)
+      await request(server)
+        .post('/api/v1/auth/platform-admin/bootstrap')
+        .set('Authorization', `Bearer ${elevatedSession.accessToken}`)
+        .send({ bootstrapSecret })
+        .expect(429);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

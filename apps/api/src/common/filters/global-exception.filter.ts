@@ -33,7 +33,8 @@ export class GlobalExceptionFilter implements ExceptionFilter {
     const response = ctx.getResponse<Response>();
 
     const requestId = request.correlationId ?? 'unknown';
-    const path = request.originalUrl || request.url;
+    const rawPath = request.originalUrl || request.url || '/';
+    const safePath = rawPath.split('?')[0] || '/';
 
     if (exception instanceof HttpException) {
       const raw = exception.getResponse();
@@ -46,7 +47,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       ) {
         const statusCode = exception.getStatus();
         this.logger.warn(
-          { requestId, path, method: request.method, statusCode },
+          { requestId, path: safePath, method: request.method, statusCode },
           'Health readiness check reported unhealthy dependencies',
         );
         response.status(statusCode).json(raw);
@@ -61,7 +62,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         {
           err: exception,
           requestId,
-          path,
+          path: safePath,
           method: request.method,
           statusCode: mapped.statusCode,
         },
@@ -75,7 +76,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         code: mapped.code,
         requestId,
         method: request.method,
-        path,
+        path: safePath,
         userId: request.authUser?.userId,
         tenantId: request.tenantContext?.tenantId,
       });
@@ -83,7 +84,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       this.logger.warn(
         {
           requestId,
-          path,
+          path: safePath,
           method: request.method,
           statusCode: mapped.statusCode,
           errorCode: mapped.code,
@@ -104,7 +105,7 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         requestId,
         timestamp: new Date().toISOString(),
         version: this.appConfig.defaultVersion,
-        path,
+        path: safePath,
       },
     };
 

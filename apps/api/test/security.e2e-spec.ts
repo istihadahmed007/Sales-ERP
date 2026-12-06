@@ -928,5 +928,15 @@ describe('Authentication, Multi-Tenant Authorization & Security (e2e)', () => {
       .set('Authorization', `Bearer ${opsUser.accessToken}`)
       .send({ message: 'authorized operator ping' })
       .expect(201);
+
+    // Emergency access defaults to disabled when EMERGENCY_ACCESS_ENABLED is not enabled
+    await request(server)
+      .post('/api/v1/auth/emergency-access')
+      .send({
+        email: 'platform-ops@erp.example',
+        emergencyCode: 'any-code',
+        deviceName: 'Test Browser',
+      })
+      .expect(503);
   });
 });

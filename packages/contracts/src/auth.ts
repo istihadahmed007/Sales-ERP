@@ -33,6 +33,20 @@ export const LoginSchema = z.object({
 });
 export type LoginInput = z.infer<typeof LoginSchema>;
 
+export const EmergencyAccessSchema = z.object({
+  email: z.string().trim().email().max(254).transform((v) => v.toLowerCase()),
+  emergencyCode: z.string().min(1, 'Emergency access code is required').max(256),
+  deviceName: z.string().trim().min(1, 'Device name is required').max(120),
+  deviceType: DeviceTypeSchema.default('WEB'),
+});
+export type EmergencyAccessInput = z.infer<typeof EmergencyAccessSchema>;
+
+export const PlatformAdminBootstrapSchema = z.object({
+  bootstrapSecret: z.string().min(16, 'Bootstrap secret is required').max(256),
+  reason: z.string().trim().max(240).optional(),
+});
+export type PlatformAdminBootstrapInput = z.infer<typeof PlatformAdminBootstrapSchema>;
+
 export const VerifyEmailSchema = z.object({
   token: z.string().trim().min(16).max(256),
 });

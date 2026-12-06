@@ -1,6 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { ValidatedEnv } from './env.schema';
+import crypto from 'node:crypto';
+import {
+  EmergencyAccessEvaluation,
+  evaluateEmergencyAccessConfig,
+  isStrongEmergencyAccessCode,
+  ValidatedEnv,
+} from './env.schema';
 
 @Injectable()
 export class AppConfigService {
@@ -88,6 +94,13 @@ export class AppConfigService {
     }
     const value = this.configService.get('REDIS_PASSWORD', { infer: true });
     return value && value.length > 0 ? value : undefined;
+  }
+
+  get redisUsername(): string | undefined {
+    const urlUsername = this.parsedRedisUrl?.username
+      ? decodeURIComponent(this.parsedRedisUrl.username)
+      : undefined;
+    return urlUsername && urlUsername.length > 0 ? urlUsername : undefined;
   }
 
   get redisDb(): number {
@@ -194,6 +207,62 @@ export class AppConfigService {
   get googleRedirectUri(): string | undefined {
     const value = this.configService.get('GOOGLE_OAUTH_REDIRECT_URI', { infer: true });
     return value && value.length > 0 ? value : undefined;
+  }
+
+  get emergencyAccessEnabled(): boolean {
+    return Boolean(this.configService.get('EMERGENCY_ACCESS_ENABLED', { infer: true }));
+  }
+
+  get emergencyAccessCode(): string | undefined {
+    const value = this.configService.get('EMERGENCY_ACCESS_CODE', { infer: true });
+    return value && value.length > 0 ? value : undefined;
+  }
+
+  get emergencyAccessExpiresAt(): string | undefined {
+    const value = this.configService.get('EMERGENCY_ACCESS_EXPIRES_AT', { infer: true });
+    return value && value.length > 0 ? value : undefined;
+  }
+
+  evaluateEmergencyAccess(now = new Date()): EmergencyAccessEvaluation {
+    return evaluateEmergencyAccessConfig({
+      enabled: this.emergencyAccessEnabled,
+      code: this.emergencyAccessCode,
+      expiresAt: this.emergencyAccessExpiresAt,
+      isProduction: this.isProduction,
+      now,
+    });
+  }
+
+  get platformAdminBootstrapSecret(): string | undefined {
+    const value = this.configService.get('PLATFORM_ADMIN_BOOTSTRAP_SECRET', { infer: true });
+    return value && value.length > 0 ? value : undefined;
+  }
+
+  evaluatePlatformAdminBootstrap(): {
+    enabled: boolean;
+    secretHash: string | null;
+    reasonCode: 'ok' | 'platform_bootstrap_disabled' | 'platform_bootstrap_weak_secret';
+  } {
+    const raw = (this.platformAdminBootstrapSecret ?? '').trim();
+    if (!raw) {
+      return {
+        enabled: false,
+        secretHash: null,
+        reasonCode: 'platform_bootstrap_disabled',
+      };
+    }
+    if (this.isProduction && (raw.length < 32 || !isStrongEmergencyAccessCode(raw))) {
+      return {
+        enabled: false,
+        secretHash: null,
+        reasonCode: 'platform_bootstrap_weak_secret',
+      };
+    }
+    return {
+      enabled: true,
+      secretHash: crypto.createHash('sha256').update(raw, 'utf8').digest('hex'),
+      reasonCode: 'ok',
+    };
   }
 
   get errorMonitoringWebhookUrl(): string | undefined {

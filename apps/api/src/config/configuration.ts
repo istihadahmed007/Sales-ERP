@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseCsvList } from '@salesflow/shared';
-import { EnvSchema, ValidatedEnv } from './env.schema';
+import { validateEnv, ValidatedEnv } from './env.schema';
 
 export function resolveEnvFilePaths(): string[] {
   const explicitFile = process.env.ENV_FILE;
@@ -57,6 +57,7 @@ export interface AppConfiguration {
     googleClientId?: string;
     googleClientSecret?: string;
     googleRedirectUri?: string;
+    emergencyAccessEnabled: boolean;
   };
   redis: {
     host: string;
@@ -75,7 +76,7 @@ export interface AppConfiguration {
 }
 
 export function loadConfiguration(): AppConfiguration {
-  const parsed = EnvSchema.parse(process.env);
+  const parsed = validateEnv(process.env);
   return {
     nodeEnv: parsed.NODE_ENV,
     app: {
@@ -109,6 +110,7 @@ export function loadConfiguration(): AppConfiguration {
       googleClientId: parsed.GOOGLE_OAUTH_CLIENT_ID || undefined,
       googleClientSecret: parsed.GOOGLE_OAUTH_CLIENT_SECRET || undefined,
       googleRedirectUri: parsed.GOOGLE_OAUTH_REDIRECT_URI || undefined,
+      emergencyAccessEnabled: parsed.EMERGENCY_ACCESS_ENABLED,
     },
     redis: {
       host: parsed.REDIS_HOST,
