@@ -27,7 +27,20 @@ export async function POST(req: Request) {
   }
   const authData = rawData as Record<string, unknown>;
 
-  const refreshToken = String(authData.refreshToken ?? '');
+  const refreshToken = typeof authData.refreshToken === 'string' ? authData.refreshToken : '';
+  if (!refreshToken) {
+    return NextResponse.json(
+      {
+        success: false,
+        error: {
+          code: 'BAD_GATEWAY',
+          message: 'Upstream authentication response missing refresh token',
+          statusCode: 502,
+        },
+      },
+      { status: 502, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
   const refreshExpiresAt = String(
     authData.refreshExpiresAt ?? new Date(Date.now() + 604800_000).toISOString(),
   );
@@ -39,7 +52,7 @@ export async function POST(req: Request) {
       csrfToken,
       data: sanitizeAuthPayloadForBrowser(authData),
     },
-    { status: 200 },
+    { status: 200, headers: { 'Cache-Control': 'no-store' } },
   );
 
   for (const cookieStr of buildAuthSessionCookies(req, refreshToken, refreshExpiresAt, csrfToken)) {

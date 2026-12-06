@@ -145,4 +145,19 @@ test('prefers Vercel API_URL service binding for server-side API URL resolution'
       assert.equal(getServerApiRootUrl(), 'https://erp.acme.com');
     },
   );
+
+  withEnv(
+    {
+      API_URL: undefined,
+      API_INTERNAL_URL: undefined,
+      NEXT_PUBLIC_API_URL: undefined,
+      APP_WEB_URL: 'https://erp.acme.com',
+      VERCEL_PROJECT_PRODUCTION_URL: 'erp.acme.com',
+      VERCEL_URL: 'salesflow-preview.vercel.app',
+      VERCEL: '1',
+    },
+    () => {
+      assert.equal(getServerApiRootUrl(), 'https://salesflow-preview.vercel.app');
+    },
+  );
 });

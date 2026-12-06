@@ -61,7 +61,11 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   async ping(): Promise<string> {
-    if (this.client.status === 'wait') {
+    if (
+      this.client.status === 'wait' ||
+      this.client.status === 'close' ||
+      this.client.status === 'end'
+    ) {
       await this.client.connect();
     }
     return this.client.ping();

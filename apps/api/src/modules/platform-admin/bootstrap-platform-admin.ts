@@ -4,6 +4,7 @@ import os from 'node:os';
 export interface BootstrapPlatformAdminInput {
   email: string;
   reason?: string;
+  source?: 'trusted-cli' | 'web-bootstrap';
 }
 
 export interface BootstrapPlatformAdminResult {
@@ -133,7 +134,7 @@ export async function bootstrapFirstPlatformAdmin(
         resourceId: target.id,
         outcome: AuditOutcome.SUCCESS,
         metadata: {
-          source: 'trusted-cli',
+          source: input.source ?? 'trusted-cli',
           host: os.hostname(),
           reason: input.reason?.trim() || 'Initial Platform Super Admin CLI bootstrap',
           targetEmail: target.email,

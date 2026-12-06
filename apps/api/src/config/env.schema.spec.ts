@@ -208,6 +208,47 @@ describe('validateEnv', () => {
     expect(parsed.LOG_PRETTY).toBe(false);
     expect(parsed.APP_WEB_URL).toBe('https://erp.acme-corp.com');
     expect(parsed.CORS_ORIGINS).toBe('https://erp.acme-corp.com');
+
+    // Infers APP_WEB_URL from GOOGLE_OAUTH_REDIRECT_URI and includes VERCEL_URL in CORS_ORIGINS
+    const multiOriginParsed = validateEnv({
+      ...baseEnv,
+      VERCEL: '1',
+      NODE_ENV: 'production',
+      VERCEL_PROJECT_PRODUCTION_URL: 'salesflow-prod.vercel.app',
+      VERCEL_URL: 'salesflow-preview-123.vercel.app',
+      DATABASE_URL: 'postgresql://sf_prod_user:Str0ngProdDbPass!2026@db.internal:5432/salesflow_prod',
+      KV_URL: 'rediss://default:UpstashStr0ngRedisPass!2026@us1-redis.upstash.io:6379/0',
+      JWT_ACCESS_SECRET: prodAccess,
+      JWT_REFRESH_SECRET: prodRefresh,
+      GOOGLE_OAUTH_CLIENT_ID: 'client-id.apps.googleusercontent.com',
+      GOOGLE_OAUTH_CLIENT_SECRET: 'real-oauth-client-secret-value',
+      GOOGLE_OAUTH_REDIRECT_URI: 'https://erp.acme-corp.com/api/auth/google/callback',
+    });
+
+    expect(multiOriginParsed.APP_WEB_URL).toBe('https://erp.acme-corp.com');
+    expect(multiOriginParsed.REDIS_URL).toContain('rediss://');
+    expect(multiOriginParsed.CORS_ORIGINS.split(',')).toEqual([
+      'https://erp.acme-corp.com',
+      'https://salesflow-prod.vercel.app',
+      'https://salesflow-preview-123.vercel.app',
+    ]);
+
+    // Derives GOOGLE_OAUTH_REDIRECT_URI from APP_WEB_URL in Vercel production when omitted
+    const derivedOAuth = validateEnv({
+      ...baseEnv,
+      VERCEL: '1',
+      NODE_ENV: 'production',
+      VERCEL_PROJECT_PRODUCTION_URL: 'erp.acme-corp.com',
+      DATABASE_URL: 'postgresql://sf_prod_user:Str0ngProdDbPass!2026@db.internal:5432/salesflow_prod',
+      REDIS_URL: 'rediss://default:UpstashStr0ngRedisPass!2026@us1-redis.upstash.io:6379/0',
+      JWT_ACCESS_SECRET: prodAccess,
+      JWT_REFRESH_SECRET: prodRefresh,
+      GOOGLE_OAUTH_CLIENT_ID: 'client-id.apps.googleusercontent.com',
+      GOOGLE_OAUTH_CLIENT_SECRET: 'real-oauth-client-secret-value',
+    });
+    expect(derivedOAuth.GOOGLE_OAUTH_REDIRECT_URI).toBe(
+      'https://erp.acme-corp.com/api/auth/google/callback',
+    );
   });
 
   it('rejects API callback paths for GOOGLE_OAUTH_REDIRECT_URI and trailing slashes in CORS_ORIGINS', () => {

@@ -951,6 +951,7 @@ export class AuthService {
       return await bootstrapFirstPlatformAdmin(this.prisma, {
         email: actor.email,
         reason: dto.reason?.trim() || 'First-time Platform Super Admin web initialization',
+        source: 'web-bootstrap',
       });
     } catch (err) {
       if (err instanceof PlatformBootstrapError) {

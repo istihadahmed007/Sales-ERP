@@ -141,6 +141,19 @@ test('executeGoogleOAuthStart & executeGoogleOAuthCallback enforce redirect URI,
     );
     assert.match(redisDownRes.location, /auth_error=google_redis_unavailable/);
 
+    const nonJson503Res = await executeGoogleOAuthStart(startMismatchReq, async () =>
+      new Response('<html>Service Unavailable</html>', {
+        status: 503,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+    );
+    assert.match(nonJson503Res.location, /auth_error=google_unavailable/);
+
+    const unreachableRes = await executeGoogleOAuthStart(startMismatchReq, async () => {
+      throw new Error('ECONNREFUSED');
+    });
+    assert.match(unreachableRes.location, /auth_error=google_api_unreachable/);
+
     // 3. Valid start sets HttpOnly, SameSite=Lax, Secure, Path=/api/auth/google/callback, Max-Age=600 cookies
     const validStartRes = await executeGoogleOAuthStart(startMismatchReq, async () => {
       const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');

@@ -518,6 +518,20 @@ export function validateEnv(config: Record<string, unknown>): ValidatedEnv {
   const isVercelProd =
     Boolean(normalizedConfig.VERCEL || process.env.VERCEL) && nodeEnv === 'production';
 
+  if (
+    (normalizedConfig.REDIS_URL === undefined || String(normalizedConfig.REDIS_URL).trim() === '') &&
+    (typeof normalizedConfig.KV_URL === 'string' || typeof normalizedConfig.UPSTASH_REDIS_URL === 'string')
+  ) {
+    const fallbackRedisUrl =
+      (typeof normalizedConfig.KV_URL === 'string' && normalizedConfig.KV_URL.trim()) ||
+      (typeof normalizedConfig.UPSTASH_REDIS_URL === 'string' &&
+        normalizedConfig.UPSTASH_REDIS_URL.trim()) ||
+      '';
+    if (fallbackRedisUrl) {
+      normalizedConfig.REDIS_URL = fallbackRedisUrl;
+    }
+  }
+
   const explicitAppWebUrl =
     typeof normalizedConfig.APP_WEB_URL === 'string' && normalizedConfig.APP_WEB_URL.trim().length > 0;
 
@@ -531,39 +545,90 @@ export function validateEnv(config: Record<string, unknown>): ValidatedEnv {
     if (normalizedConfig.LOG_PRETTY === undefined || normalizedConfig.LOG_PRETTY === '') {
       normalizedConfig.LOG_PRETTY = false;
     }
-    const vercelHost =
-      (typeof normalizedConfig.VERCEL_PROJECT_PRODUCTION_URL === 'string' &&
-        normalizedConfig.VERCEL_PROJECT_PRODUCTION_URL.trim()) ||
-      (typeof normalizedConfig.VERCEL_URL === 'string' && normalizedConfig.VERCEL_URL.trim()) ||
-      '';
-    if (vercelHost) {
-      const origin = (vercelHost.startsWith('http') ? vercelHost : `https://${vercelHost}`).replace(
-        /\/+$/,
-        '',
-      );
-      if (normalizedConfig.APP_WEB_URL === undefined || normalizedConfig.APP_WEB_URL === '') {
-        normalizedConfig.APP_WEB_URL = origin;
-      }
-      if (normalizedConfig.CORS_ORIGINS === undefined || normalizedConfig.CORS_ORIGINS === '') {
-        let fallbackCorsOrigin = origin;
-        if (typeof normalizedConfig.APP_WEB_URL === 'string' && normalizedConfig.APP_WEB_URL.trim()) {
-          try {
-            fallbackCorsOrigin = new URL(normalizedConfig.APP_WEB_URL.trim()).origin;
-          } catch {
-            // Leave validation to catch invalid APP_WEB_URL format
-          }
-        }
-        normalizedConfig.CORS_ORIGINS = fallbackCorsOrigin;
-      }
-    } else if (
-      (normalizedConfig.CORS_ORIGINS === undefined || normalizedConfig.CORS_ORIGINS === '') &&
-      typeof normalizedConfig.APP_WEB_URL === 'string' &&
-      normalizedConfig.APP_WEB_URL.trim()
-    ) {
+
+    const toOrigin = (hostOrUrl: string): string | null => {
+      const trimmed = hostOrUrl.trim();
+      if (!trimmed) return null;
+      const candidate = trimmed.startsWith('http') ? trimmed : `https://${trimmed}`;
       try {
-        normalizedConfig.CORS_ORIGINS = new URL(normalizedConfig.APP_WEB_URL.trim()).origin;
+        const parsed = new URL(candidate);
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+        return parsed.origin;
       } catch {
-        // Leave validation to catch invalid APP_WEB_URL format
+        return null;
+      }
+    };
+
+    const vercelProdOrigin =
+      typeof normalizedConfig.VERCEL_PROJECT_PRODUCTION_URL === 'string'
+        ? toOrigin(normalizedConfig.VERCEL_PROJECT_PRODUCTION_URL)
+        : null;
+    const vercelDeployOrigin =
+      typeof normalizedConfig.VERCEL_URL === 'string' ? toOrigin(normalizedConfig.VERCEL_URL) : null;
+
+    if (!explicitAppWebUrl) {
+      let inferredWebOrigin: string | null = null;
+      if (
+        typeof normalizedConfig.GOOGLE_OAUTH_REDIRECT_URI === 'string' &&
+        normalizedConfig.GOOGLE_OAUTH_REDIRECT_URI.trim()
+      ) {
+        inferredWebOrigin = toOrigin(normalizedConfig.GOOGLE_OAUTH_REDIRECT_URI);
+      }
+      if (!inferredWebOrigin && typeof normalizedConfig.CORS_ORIGINS === 'string') {
+        const firstHttpsCors = normalizedConfig.CORS_ORIGINS.split(',')
+          .map((s) => s.trim())
+          .find((s) => s.startsWith('https://'));
+        if (firstHttpsCors) {
+          inferredWebOrigin = toOrigin(firstHttpsCors);
+        }
+      }
+      inferredWebOrigin = inferredWebOrigin || vercelProdOrigin || vercelDeployOrigin;
+      if (inferredWebOrigin) {
+        normalizedConfig.APP_WEB_URL = inferredWebOrigin;
+      }
+    }
+
+    const appWebOrigin =
+      typeof normalizedConfig.APP_WEB_URL === 'string'
+        ? toOrigin(normalizedConfig.APP_WEB_URL)
+        : null;
+
+    const googleIdSet =
+      typeof normalizedConfig.GOOGLE_OAUTH_CLIENT_ID === 'string' &&
+      normalizedConfig.GOOGLE_OAUTH_CLIENT_ID.trim().length > 0;
+    const googleSecretSet =
+      typeof normalizedConfig.GOOGLE_OAUTH_CLIENT_SECRET === 'string' &&
+      normalizedConfig.GOOGLE_OAUTH_CLIENT_SECRET.trim().length > 0;
+    const googleRedirectUnset =
+      normalizedConfig.GOOGLE_OAUTH_REDIRECT_URI === undefined ||
+      String(normalizedConfig.GOOGLE_OAUTH_REDIRECT_URI).trim() === '';
+    if (googleIdSet && googleSecretSet && googleRedirectUnset && appWebOrigin?.startsWith('https://')) {
+      normalizedConfig.GOOGLE_OAUTH_REDIRECT_URI = `${appWebOrigin}/api/auth/google/callback`;
+    }
+
+    const rawCors =
+      typeof normalizedConfig.CORS_ORIGINS === 'string' ? normalizedConfig.CORS_ORIGINS.trim() : '';
+    if (!rawCors) {
+      const defaults = [appWebOrigin, vercelProdOrigin, vercelDeployOrigin].filter(
+        (v): v is string => Boolean(v),
+      );
+      if (defaults.length > 0) {
+        normalizedConfig.CORS_ORIGINS = Array.from(new Set(defaults)).join(',');
+      }
+    } else if (rawCors !== '*') {
+      const existing = rawCors
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const extras = [appWebOrigin, vercelProdOrigin, vercelDeployOrigin].filter(
+        (v): v is string =>
+          Boolean(v) &&
+          !existing.includes(v!) &&
+          v!.startsWith('https://') &&
+          !hasInvalidOriginFormat(v!),
+      );
+      if (extras.length > 0) {
+        normalizedConfig.CORS_ORIGINS = Array.from(new Set([...existing, ...extras])).join(',');
       }
     }
   }

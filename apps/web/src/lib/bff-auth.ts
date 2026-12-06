@@ -52,6 +52,10 @@ export function buildForwardClientHeaders(req: Request, requestId?: string): Rec
   if (origin) {
     headers.origin = origin.slice(0, 256);
   }
+  const bypassSecret = process.env.VERCEL_AUTOMATION_BYPASS_SECRET?.trim();
+  if (bypassSecret) {
+    headers['x-vercel-protection-bypass'] = bypassSecret;
+  }
   return headers;
 }
 
@@ -126,7 +130,7 @@ export function getExpectedRequestOrigin(req: Request): string {
         process.env.NODE_ENV === 'production' &&
         !host.startsWith('localhost') &&
         !host.startsWith('127.0.0.1') &&
-        process.env.APP_WEB_URL?.startsWith('https://')
+        (Boolean(process.env.VERCEL) || process.env.APP_WEB_URL?.startsWith('https://'))
       ) {
         proto = 'https';
       } else {
@@ -549,7 +553,9 @@ export function mapGoogleStartErrorCode(
     normalizedCode === 'google_redirect_mismatch' ||
     normalizedCode === 'google_redis_unavailable' ||
     normalizedCode === 'google_state_invalid' ||
-    normalizedCode === 'google_callback_failed'
+    normalizedCode === 'google_callback_failed' ||
+    normalizedCode === 'google_unavailable' ||
+    normalizedCode === 'google_api_unreachable'
   ) {
     return normalizedCode;
   }
@@ -561,7 +567,9 @@ export function mapGoogleStartErrorCode(
     }
   }
   if (status === 400) return 'google_redirect_mismatch';
-  if (status === 503) return 'google_not_configured';
+  if (status === 503 || status === 502 || status === 504 || status === 404) {
+    return 'google_unavailable';
+  }
   return 'google_callback_failed';
 }
 
@@ -728,8 +736,8 @@ export async function executeGoogleOAuthStart(
       ],
     };
   } catch {
-    logBffAuthEvent({ requestId, route, status: 503, errorCode: 'google_callback_failed' });
-    return buildLoginErrorRedirectResult(req, from, next, 'google_callback_failed', requestId);
+    logBffAuthEvent({ requestId, route, status: 503, errorCode: 'google_api_unreachable' });
+    return buildLoginErrorRedirectResult(req, from, next, 'google_api_unreachable', requestId);
   }
 }
 
@@ -822,8 +830,8 @@ export async function executeGoogleOAuthCallback(
       ],
     };
   } catch {
-    logBffAuthEvent({ requestId, route, status: 503, errorCode: 'google_callback_failed' });
-    return buildLoginErrorRedirectResult(req, from, next, 'google_callback_failed', requestId);
+    logBffAuthEvent({ requestId, route, status: 503, errorCode: 'google_api_unreachable' });
+    return buildLoginErrorRedirectResult(req, from, next, 'google_api_unreachable', requestId);
   }
 }
 

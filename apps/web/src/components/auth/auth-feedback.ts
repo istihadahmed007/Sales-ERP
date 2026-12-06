@@ -12,6 +12,8 @@ export const AUTH_ERROR_MESSAGES: Record<string, string> = {
   google_cancelled: 'Google sign-in was cancelled before completion.',
   google_failed: 'Google sign-in could not be completed. Please try again.',
   google_unavailable: 'Google sign-in is not configured or is temporarily unavailable.',
+  google_api_unreachable:
+    'Authentication API is temporarily unreachable for Google sign-in. Ensure the API service is running and reachable.',
   google_account_conflict: 'A different Google account is already linked to this email address.',
   account_suspended: 'This account is suspended or locked. Contact an administrator for assistance.',
 };

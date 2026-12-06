@@ -116,9 +116,9 @@ export function getServerApiRootUrl(): string {
 
   if (process.env.VERCEL) {
     const vercelOrigin =
-      process.env.APP_WEB_URL?.trim() ||
-      process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() ||
       process.env.VERCEL_URL?.trim() ||
+      process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() ||
+      process.env.APP_WEB_URL?.trim() ||
       '';
     if (vercelOrigin) {
       const withProto = vercelOrigin.startsWith('http')

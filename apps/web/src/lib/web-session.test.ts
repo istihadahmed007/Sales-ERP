@@ -505,6 +505,7 @@ test('WebSessionManager and BFF coalesceRefreshRequest handle simultaneous refre
 
 test('auth feedback helpers resolve OAuth/session errors, sanitize redirects, and never swallow API errors', async () => {
   assert.match(resolveAuthErrorMessage('google_cancelled') ?? '', /cancelled/i);
+  assert.match(resolveAuthErrorMessage('google_api_unreachable') ?? '', /unreachable/i);
   assert.match(resolveAuthErrorMessage('account_suspended') ?? '', /suspended/i);
   assert.match(resolveAuthNoticeMessage('signed_out') ?? '', /signed out/i);
 

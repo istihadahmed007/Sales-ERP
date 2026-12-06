@@ -266,6 +266,30 @@ describe('GoogleOAuthService', () => {
     });
     const lazyStart = await prodLazyRedis.createAuthorizationUrl();
     expect(redisData.has(`oauth:google:state:${lazyStart.state}`)).toBe(true);
+
+    // Closed serverless Redis client recovers from 'close' -> 'ready' via ping()
+    const closedClient = {
+      status: 'close',
+      set: async (key: unknown, val: unknown) => {
+        redisData.set(String(key), String(val));
+        return 'OK';
+      },
+      getdel: async (key: unknown) => {
+        const val = redisData.get(String(key)) ?? null;
+        redisData.delete(String(key));
+        return val;
+      },
+    };
+    const prodClosedRedis = makeService({
+      isProduction: true,
+      redisClient: closedClient,
+      redisPing: async () => {
+        closedClient.status = 'ready';
+        return 'PONG';
+      },
+    });
+    const closedStart = await prodClosedRedis.createAuthorizationUrl();
+    expect(redisData.has(`oauth:google:state:${closedStart.state}`)).toBe(true);
   });
 
   it('surfaces google_not_configured, google_redirect_mismatch, and google_redis_unavailable error codes without leaking secrets', async () => {

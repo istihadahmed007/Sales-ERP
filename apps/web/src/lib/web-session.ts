@@ -18,6 +18,7 @@ export interface SessionBridge {
 
 let activeBridge: SessionBridge | null = null;
 let sharedBrowserRefresh: Promise<ActiveWebSession | null> | null = null;
+let sharedBrowserRefreshError: string | null = null;
 
 export function configureSessionBridge(bridge: SessionBridge | null): void {
   activeBridge = bridge;
@@ -246,7 +247,7 @@ export class WebSessionManager implements SessionBridge {
     }
 
     const promotedEmail = json.data?.email || this.session?.user.email || '';
-    this.clearLocalSession();
+    this.clearLocalSession(undefined, true);
     this.csrfToken = null;
     return { ok: true, email: promotedEmail };
   }
@@ -274,12 +275,16 @@ export class WebSessionManager implements SessionBridge {
         this.lastRefreshError = null;
         return this.commitSession(joined);
       }
+      this.lastRefreshError = sharedBrowserRefreshError;
       return null;
     }
 
     const runRefresh = (async () => {
       try {
         this.lastRefreshError = null;
+        if (this.usesDefaultFetch) {
+          sharedBrowserRefreshError = null;
+        }
         const csrf = await this.ensureCsrfToken();
         const res = await this.fetchImpl('/api/auth/refresh', {
           method: 'POST',
@@ -301,8 +306,12 @@ export class WebSessionManager implements SessionBridge {
         if (!res.ok || !json?.success || !json.data) {
           const isAuthRejection = res.status === 401 || res.status === 403 || res.status === 400;
           if (!isAuthRejection) {
-            this.lastRefreshError =
+            const errMsg =
               json?.error?.message || `Authentication service unavailable (HTTP ${res.status})`;
+            this.lastRefreshError = errMsg;
+            if (this.usesDefaultFetch) {
+              sharedBrowserRefreshError = errMsg;
+            }
             if (this.session) {
               // Preserve current in-memory session on transient 5xx and retry sooner.
               this.scheduleNextRefresh(30_000);
@@ -323,10 +332,14 @@ export class WebSessionManager implements SessionBridge {
 
         return this.commitSession(json.data);
       } catch (err) {
-        this.lastRefreshError =
+        const errMsg =
           err instanceof Error && err.message
             ? err.message
             : 'Unable to reach authentication service';
+        this.lastRefreshError = errMsg;
+        if (this.usesDefaultFetch) {
+          sharedBrowserRefreshError = errMsg;
+        }
         return null;
       } finally {
         this.inflightRefresh = null;
@@ -406,13 +419,13 @@ export class WebSessionManager implements SessionBridge {
     return next;
   }
 
-  private clearLocalSession(notice?: string): void {
+  private clearLocalSession(notice?: string, suppressCallback = false): void {
     if (this.refreshTimer) {
       this.cancelTimer(this.refreshTimer);
       this.refreshTimer = null;
     }
     this.session = null;
-    if (!this.disposed) {
+    if (!this.disposed && !suppressCallback) {
       this.onSessionChanged?.(null, notice);
     }
   }

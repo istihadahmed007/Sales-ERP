@@ -288,6 +288,12 @@ export function AdminSessionGuard({ children }: { children: React.ReactNode }) {
       .then(async (restored) => {
         if (cancelled) return;
         if (!restored) {
+          const refreshErr = manager.getLastRefreshError();
+          if (refreshErr) {
+            setGateMessage(refreshErr);
+            setGateState('error');
+            return;
+          }
           setGateState('unauthenticated');
           redirectToLogin();
           return;

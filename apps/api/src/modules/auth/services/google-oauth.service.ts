@@ -267,7 +267,7 @@ export class GoogleOAuthService {
 
     if (
       client.status !== 'ready' &&
-      ['wait', 'connecting', 'connect', 'reconnecting'].includes(client.status) &&
+      ['wait', 'connecting', 'connect', 'reconnecting', 'close', 'end'].includes(client.status) &&
       typeof this.redis.ping === 'function'
     ) {
       try {
