@@ -10,7 +10,7 @@ import { PrismaModule } from './modules/prisma/prisma.module';
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
-      envFilePath: ['../../.env', '.env'],
+      envFilePath: ['../../.env.local', '../../.env', '.env.local', '.env'],
       validate: validateEnv,
     }),
     LoggerModule.forRootAsync({
