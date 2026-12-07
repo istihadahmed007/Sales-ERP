@@ -1,0 +1,32 @@
+name: SalesFlow ERP CI
+
+on:
+  push:
+    branches: [feat/salesflow-monorepo, main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npm run prisma:generate
+
+      - name: Build shared-types, API, and Web
+        run: npm run build
+
+      - name: Type-check API and Web
+        run: npm run lint
+
+      - name: Run unit tests
+        run: npm run test

@@ -1,0 +1,52 @@
+import 'reflect-metadata';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { Logger } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
+import { validateEnv } from './config/env.validation';
+import { createSystemHealthWorker } from './workers/system-health.processor';
+
+function loadLocalEnv(): void {
+  const candidates = [
+    resolve(process.cwd(), '.env'),
+    resolve(process.cwd(), '../../.env'),
+  ];
+  for (const filePath of candidates) {
+    if (existsSync(filePath) && typeof process.loadEnvFile === 'function') {
+      process.loadEnvFile(filePath);
+    }
+  }
+}
+
+async function bootstrapWorker(): Promise<void> {
+  loadLocalEnv();
+  const env = validateEnv(process.env);
+  const logger = new Logger('SalesFlowWorker');
+
+  if (!env.REDIS_URL) {
+    logger.error('Cannot start BullMQ worker: REDIS_URL is not configured.');
+    process.exit(1);
+  }
+  if (!env.DATABASE_URL) {
+    logger.error('Cannot start BullMQ worker: DATABASE_URL is not configured.');
+    process.exit(1);
+  }
+
+  const prisma = new PrismaClient();
+  await prisma.$connect();
+
+  const worker = createSystemHealthWorker(env.REDIS_URL, prisma);
+  logger.log('SalesFlow BullMQ worker connected and listening for jobs.');
+
+  const shutdown = async () => {
+    logger.log('Shutting down worker gracefully...');
+    await worker.close();
+    await prisma.$disconnect();
+    process.exit(0);
+  };
+
+  process.on('SIGINT', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
+}
+
+void bootstrapWorker();

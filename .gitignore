@@ -10,6 +10,11 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+.next
+out
+build
+*.tsbuildinfo
+next-env.d.ts
 *.local
 
 # Environment secrets

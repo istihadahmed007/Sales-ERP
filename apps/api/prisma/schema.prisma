@@ -1,0 +1,213 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum RoleScope {
+  COMPANY
+  BRANCH
+  OWN
+}
+
+enum MembershipStatus {
+  INVITED
+  ACTIVE
+  SUSPENDED
+}
+
+model Account {
+  id          String    @id @default(uuid()) @db.Uuid
+  name        String
+  planTier    String    @default("ENTERPRISE") @map("plan_tier")
+  ownerUserId String    @map("owner_user_id") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  owner       User      @relation("AccountOwner", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  companies   Company[]
+
+  @@index([ownerUserId])
+  @@map("accounts")
+}
+
+model User {
+  id              String              @id @default(uuid()) @db.Uuid
+  email           String              @unique
+  passwordHash    String?             @map("password_hash")
+  emailVerifiedAt DateTime?           @map("email_verified_at") @db.Timestamptz(3)
+  fullName        String              @map("full_name")
+  phone           String?
+  isActive        Boolean             @default(true) @map("is_active")
+  createdAt       DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  ownedAccounts   Account[]           @relation("AccountOwner")
+  memberships     CompanyMembership[]
+  auditLogs       AuditLog[]
+
+  @@map("users")
+}
+
+model Company {
+  id                   String              @id @default(uuid()) @db.Uuid
+  accountId            String              @map("account_id") @db.Uuid
+  name                 String
+  legalName            String?             @map("legal_name")
+  taxId                String?             @map("tax_id")
+  baseCurrency         String              @default("USD") @map("base_currency")
+  fiscalYearStartMonth Int                 @default(1) @map("fiscal_year_start_month")
+  settingsJson         Json                @default("{}") @map("settings_json")
+  createdAt            DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  account              Account             @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  branches             Branch[]
+  roles                Role[]
+  memberships          CompanyMembership[]
+  idempotencyRecords   IdempotencyRecord[]
+  auditLogs            AuditLog[]
+
+  @@index([accountId])
+  @@map("companies")
+}
+
+model Branch {
+  id             String              @id @default(uuid()) @db.Uuid
+  companyId      String              @map("company_id") @db.Uuid
+  code           String
+  name           String
+  address        String?
+  timezone       String              @default("UTC")
+  isHeadquarters Boolean             @default(false) @map("is_headquarters")
+  createdAt      DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  company        Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  memberships    CompanyMembership[] @relation("DefaultBranch")
+
+  @@unique([companyId, code])
+  @@index([companyId])
+  @@map("branches")
+}
+
+model Role {
+  id          String              @id @default(uuid()) @db.Uuid
+  companyId   String              @map("company_id") @db.Uuid
+  name        String
+  scope       RoleScope           @default(BRANCH)
+  isSystem    Boolean             @default(false) @map("is_system")
+  createdAt   DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  company     Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  permissions RolePermission[]
+  memberships CompanyMembership[]
+
+  @@unique([companyId, name])
+  @@index([companyId])
+  @@map("roles")
+}
+
+model Permission {
+  id          String           @id @default(uuid()) @db.Uuid
+  key         String           @unique
+  description String
+  roles       RolePermission[]
+
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String     @map("role_id") @db.Uuid
+  permissionId String     @map("permission_id") @db.Uuid
+
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@index([permissionId])
+  @@map("role_permissions")
+}
+
+model CompanyMembership {
+  id              String           @id @default(uuid()) @db.Uuid
+  companyId       String           @map("company_id") @db.Uuid
+  userId          String           @map("user_id") @db.Uuid
+  roleId          String           @map("role_id") @db.Uuid
+  defaultBranchId String?          @map("default_branch_id") @db.Uuid
+  employeeCode    String?          @map("employee_code")
+  jobTitle        String?          @map("job_title")
+  status          MembershipStatus @default(ACTIVE)
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  company         Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role            Role             @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  defaultBranch   Branch?          @relation("DefaultBranch", fields: [defaultBranchId], references: [id], onDelete: SetNull)
+
+  @@unique([companyId, userId])
+  @@index([userId])
+  @@index([roleId])
+  @@index([defaultBranchId])
+  @@map("company_memberships")
+}
+
+model IdempotencyRecord {
+  id             String   @id @default(uuid()) @db.Uuid
+  companyId      String?  @map("company_id") @db.Uuid
+  endpoint       String
+  idempotencyKey String   @map("idempotency_key")
+  requestHash    String   @map("request_hash")
+  statusCode     Int      @map("status_code")
+  responseJson   Json     @map("response_json")
+  expiresAt      DateTime @map("expires_at") @db.Timestamptz(3)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  company        Company? @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, endpoint, idempotencyKey])
+  @@index([expiresAt])
+  @@map("idempotency_records")
+}
+
+model AuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  companyId   String   @map("company_id") @db.Uuid
+  branchId    String?  @map("branch_id") @db.Uuid
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  action      String
+  entityType  String   @map("entity_type")
+  entityId    String   @map("entity_id")
+  beforeJson  Json?    @map("before_json")
+  afterJson   Json?    @map("after_json")
+  requestId   String?  @map("request_id")
+  ipAddress   String?  @map("ip_address")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  actor       User?    @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, createdAt])
+  @@index([entityType, entityId])
+  @@index([actorUserId])
+  @@map("audit_logs")
+}
+
+model WorkerJobLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  queue       String
+  jobId       String   @map("job_id")
+  jobName     String   @map("job_name")
+  status      String
+  detail      String?
+  processedAt DateTime @default(now()) @map("processed_at") @db.Timestamptz(3)
+
+  @@index([queue, processedAt])
+  @@map("worker_job_logs")
+}
