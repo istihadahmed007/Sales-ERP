@@ -23,7 +23,7 @@ import { ThemeToggle } from './ThemeToggle';
 
 const ROADMAP_PHASES = [
   { phase: 'Phase 0', title: 'Architecture, ER Diagram, API & Security Docs', status: 'Completed' },
-  { phase: 'Phase 1', title: 'Next.js, NestJS, Prisma, Redis/BullMQ & Docker Foundation', status: 'In Progress' },
+  { phase: 'Phase 1', title: 'Next.js, NestJS, Prisma, Redis/BullMQ & Docker Foundation', status: 'Completed' },
   { phase: 'Phase 2', title: 'Auth, Google OAuth, Multi-Company, Branches & RBAC', status: 'Pending' },
   { phase: 'Phase 3', title: 'CRM, Leads, Scoring, Pipelines & Customer 360', status: 'Pending' },
   { phase: 'Phase 4', title: 'Products, Warehouses, Stock Movements & Procurement', status: 'Pending' },
