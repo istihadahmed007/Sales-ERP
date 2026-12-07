@@ -1,50 +1,63 @@
-# SalesFlow ERP
+# SalesFlow ERP — Production Connected Business Management System
 
-Production-oriented, multi-company, AI-assisted ERP monorepo built sequentially following the architecture specification in [docs/README.md](./docs/README.md).
-
-> **Branch note:** `main` preserves the initial client-side Vite wholesale MVP (`Northstar Sales ERP`). `feat/salesflow-monorepo` implements the full-stack SalesFlow ERP platform sequentially across Phases 0–12.
+SalesFlow ERP is a production-ready, multi-tenant Sales & Inventory ERP powered by **Next.js App Router** (`apps/web`), **NestJS + Prisma + BullMQ** (`apps/api`), **Supabase PostgreSQL & Auth** with Row Level Security, **Google Contacts**, **Gmail OAuth / Custom SMTP**, and server-side workflow automation.
 
 ---
 
-## Monorepo Structure
+## Core Architecture & Capabilities
 
-- `apps/web` — Next.js App Router + TypeScript + Tailwind CSS v4 frontend
-- `apps/api` — NestJS + TypeScript REST/OpenAPI API + Prisma ORM + BullMQ background workers + Pino logging
-- `packages/shared-types` — Shared TypeScript DTOs, health/error contracts, and module enums
-- `infra/docker` — Multi-stage Dockerfiles (`Dockerfile.api`, `Dockerfile.web`) and `docker-compose.yml`
-- `.github/workflows/ci.yml` — Continuous Integration workflow (install, Prisma generate, build, typecheck, test)
-- `docs/` — Phase 0 architecture, ER diagram, module contracts, OpenAPI spec, RBAC, workflows, security strategy, and roadmap
+- **Zero Demo Data**: Clean onboarding workspace (`Owner`, `Admin`, `Sales`, `Inventory`, `Accountant` roles) backed directly by PostgreSQL — no sample fixtures, no fake contacts, no mock integrations.
+- **Safe One-Time LocalStorage Migration**: Automatically backs up any legacy `northstar_sales_erp_db_v1` browser storage, filters out identifiable demo fixtures, and offers genuine user records for one-click PostgreSQL import.
+- **Supabase Auth & Multi-Tenant RBAC + RLS**: Google OAuth login & email/password authentication with PostgreSQL Row Level Security and strict role permissions.
+- **Transactional ERP Workflows**:
+  - CRM Contacts (`Google Contacts` sync + CSV import/export + normalized email/phone deduplication + manual-edit protection), Leads, Kanban Pipeline, Follow-up Tasks, and Customer Profiles.
+  - Products & Inventory with atomic stock adjustments and `SELECT ... FOR UPDATE` PostgreSQL transactions preventing overselling and restoring stock on cancellation.
+  - Quotes, Sales Orders, Invoices, and atomic Payment Recording with `pdfkit`-generated PDF Quote & Invoice attachments.
+- **Real Email Center & Automation Engine**:
+  - Gmail OAuth (`gmail.send`) and live-verified Custom SMTP (AES-256-GCM encrypted credentials stored strictly server-side).
+  - BullMQ + `@Cron` workflow automation covering new leads, follow-ups, inactive leads, quote follow-ups, low-stock alerts, customer reorder cadence, due/overdue invoices, and payment receipts — gated by explicit customer auto-email approval and unsubscribe compliance.
+- **Settings -> Integrations Dashboard**: Real health probes for Supabase PostgreSQL, Redis/BullMQ, Google Contacts, Gmail OAuth, SMTP handshake verification, sync logs, and configurable company currency & timezone.
 
 ---
 
-## Quick Start
+## Monorepo Layout
 
-1. Copy `.env.example` to `.env` and fill in your hosted `DATABASE_URL`, `DIRECT_URL`, `REDIS_URL`, and JWT secrets (never commit `.env`).
-2. Install workspace dependencies and generate Prisma client:
-
-```powershell
-npm.cmd install
-npm.cmd run prisma:generate
+```text
+├── apps/
+│   ├── api/                 # NestJS REST API, Prisma ORM, PDF generation, OAuth, BullMQ workers
+│   └── web/                 # Next.js 16 App Router ERP frontend
+├── packages/
+│   └── shared-types/        # Shared TypeScript contracts & enums across web & api
+├── docs/
+│   └── deployment-and-oauth.md  # Production Hostinger VPS & OAuth configuration guide
+└── .env.example             # Safe environment template (no real credentials)
 ```
 
-3. Apply PostgreSQL migrations once `DATABASE_URL` and `DIRECT_URL` are configured:
+---
 
-```powershell
-npm.cmd run prisma:migrate
+## Quick Local Setup
+
+```bash
+# 1. Install workspace dependencies
+npm install
+
+# 2. Configure environment variables
+cp .env.example .env
+# Fill in your Supabase DATABASE_URL, DIRECT_URL, NEXT_PUBLIC_SUPABASE_*, SUPABASE_SERVICE_ROLE_KEY,
+# INTEGRATION_ENCRYPTION_KEY (openssl rand -hex 32), REDIS_URL, and optional GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET.
+
+# 3. Build shared types & generate Prisma client
+npm run build --workspace=@salesflow/shared-types
+npm run prisma:generate --workspace=@salesflow/api
+npm run prisma:migrate --workspace=@salesflow/api
+
+# 4. Run tests, typecheck/lint, and production builds
+npm test
+npm run lint
+npm run build
+
+# 5. Start API + Web dev servers
+npm run dev
 ```
 
-4. Build, typecheck, and run unit tests:
-
-```powershell
-npm.cmd run build
-npm.cmd run lint
-npm.cmd test
-```
-
-5. Start services in separate terminals:
-
-```powershell
-npm.cmd run dev:api      # NestJS API on :4000 + Swagger at /api/docs
-npm.cmd run dev:worker   # BullMQ worker listening on Redis
-npm.cmd run dev:web      # Next.js web app on :3000
-```
+For production deployment on Hostinger, Supabase Auth Google Login setup, Google Contacts/Gmail OAuth consent configuration, and Custom SMTP instructions, see **[docs/deployment-and-oauth.md](docs/deployment-and-oauth.md)**.

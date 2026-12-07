@@ -20,6 +20,66 @@ enum MembershipStatus {
   SUSPENDED
 }
 
+enum ContactSource {
+  MANUAL
+  GOOGLE_CONTACTS
+  CSV_IMPORT
+  CRM_MIGRATION
+}
+
+enum IntegrationProvider {
+  GOOGLE_CONTACTS
+  GMAIL
+  SMTP
+}
+
+enum IntegrationStatus {
+  DISCONNECTED
+  CONNECTED
+  ERROR
+  NEEDS_REAUTH
+}
+
+enum SyncProvider {
+  GOOGLE_CONTACTS
+  CSV_IMPORT
+}
+
+enum SyncRunStatus {
+  RUNNING
+  SUCCEEDED
+  FAILED
+}
+
+enum EmailProvider {
+  GMAIL
+  SMTP
+}
+
+enum EmailDeliveryStatus {
+  DRAFT
+  SCHEDULED
+  QUEUED
+  SENDING
+  SENT
+  FAILED
+  CANCELLED
+}
+
+enum EmailAttachmentType {
+  NONE
+  QUOTE_PDF
+  INVOICE_PDF
+}
+
+enum AutomationJobStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  FAILED
+  SKIPPED
+}
+
 model Account {
   id          String    @id @default(uuid()) @db.Uuid
   name        String
@@ -49,6 +109,9 @@ model User {
   ownedAccounts   Account[]           @relation("AccountOwner")
   memberships     CompanyMembership[]
   auditLogs       AuditLog[]
+  ownedLeads      Lead[]              @relation("LeadOwnerUser")
+  assignedCustomers Customer[]        @relation("CustomerAssignedUser")
+  sentEmails      EmailMessage[]      @relation("EmailSender")
 
   @@map("users")
 }
@@ -59,7 +122,13 @@ model Company {
   name                 String
   legalName            String?             @map("legal_name")
   taxId                String?             @map("tax_id")
+  address              String?
+  phone                String?
+  email                String?
   baseCurrency         String              @default("USD") @map("base_currency")
+  timezone             String              @default("UTC")
+  defaultTaxRate       Decimal             @default(0) @map("default_tax_rate") @db.Decimal(6, 3)
+  defaultPaymentTerms  String              @default("Net 30") @map("default_payment_terms")
   fiscalYearStartMonth Int                 @default(1) @map("fiscal_year_start_month")
   settingsJson         Json                @default("{}") @map("settings_json")
   createdAt            DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
@@ -69,8 +138,27 @@ model Company {
   branches             Branch[]
   roles                Role[]
   memberships          CompanyMembership[]
+  invites              CompanyInvite[]
   idempotencyRecords   IdempotencyRecord[]
   auditLogs            AuditLog[]
+  contacts             Contact[]
+  customers            Customer[]
+  leads                Lead[]
+  followUpTasks        FollowUpTask[]
+  products             Product[]
+  stockAdjustments     StockAdjustment[]
+  quotes               Quote[]
+  orders               SalesOrder[]
+  invoices             Invoice[]
+  payments             PaymentRecord[]
+  activities           ActivityLog[]
+  integrations         IntegrationConnection[]
+  syncLogs             SyncLog[]
+  emailTemplates       EmailTemplate[]
+  emailMessages        EmailMessage[]
+  automationConfig     AutomationConfig?
+  automationJobs       AutomationJob[]
+  automationLogs       AutomationExecutionLog[]
 
   @@index([accountId])
   @@map("companies")
@@ -107,6 +195,7 @@ model Role {
   company     Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
   permissions RolePermission[]
   memberships CompanyMembership[]
+  invites     CompanyInvite[]
 
   @@unique([companyId, name])
   @@index([companyId])
@@ -156,6 +245,643 @@ model CompanyMembership {
   @@index([roleId])
   @@index([defaultBranchId])
   @@map("company_memberships")
+}
+
+model CompanyInvite {
+  id          String   @id @default(uuid()) @db.Uuid
+  companyId   String   @map("company_id") @db.Uuid
+  email       String
+  fullName    String?  @map("full_name")
+  roleId      String   @map("role_id") @db.Uuid
+  invitedById String   @map("invited_by_id") @db.Uuid
+  acceptedAt  DateTime? @map("accepted_at") @db.Timestamptz(3)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  role        Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, email])
+  @@index([email])
+  @@index([roleId])
+  @@map("company_invites")
+}
+
+model Contact {
+  id                   String        @id @default(uuid()) @db.Uuid
+  companyId            String        @map("company_id") @db.Uuid
+  fullName             String        @map("full_name")
+  companyName          String?       @map("company_name")
+  jobTitle             String?       @map("job_title")
+  email                String?
+  emailNormalized      String?       @map("email_normalized")
+  phone                String?
+  phoneNormalized      String?       @map("phone_normalized")
+  address              String?
+  notes                String?
+  source               ContactSource @default(MANUAL)
+  googleResourceName   String?       @map("google_resource_name")
+  googleEtag           String?       @map("google_etag")
+  manuallyEditedFields String[]      @default([]) @map("manually_edited_fields")
+  marketingOptIn       Boolean       @default(true) @map("marketing_opt_in")
+  unsubscribedAt       DateTime?     @map("unsubscribed_at") @db.Timestamptz(3)
+  unsubscribeToken     String?       @unique @map("unsubscribe_token")
+  lastSyncedAt         DateTime?     @map("last_synced_at") @db.Timestamptz(3)
+  createdAt            DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  company              Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  customers            Customer[]
+  leads                Lead[]
+  quotes               Quote[]
+  orders               SalesOrder[]
+  invoices             Invoice[]
+  emailMessages        EmailMessage[]
+  activities           ActivityLog[]
+
+  @@index([companyId, fullName])
+  @@index([companyId, emailNormalized])
+  @@index([companyId, phoneNormalized])
+  @@map("contacts")
+}
+
+model Customer {
+  id                   String       @id @default(uuid()) @db.Uuid
+  companyId            String       @map("company_id") @db.Uuid
+  contactId            String?      @map("contact_id") @db.Uuid
+  accountCode          String       @map("account_code")
+  type                 String       @default("company")
+  name                 String
+  companyName          String       @default("") @map("company_name")
+  email                String       @default("")
+  emailNormalized      String?      @map("email_normalized")
+  phone                String       @default("")
+  phoneNormalized      String?      @map("phone_normalized")
+  billingAddress       String       @default("") @map("billing_address")
+  shippingAddress      String       @default("") @map("shipping_address")
+  paymentTerms         String       @default("Net 30") @map("payment_terms")
+  taxExempt            Boolean      @default(false) @map("tax_exempt")
+  assignedRep          String       @default("") @map("assigned_rep")
+  assignedUserId       String?      @map("assigned_user_id") @db.Uuid
+  status               String       @default("Active")
+  marketingOptIn       Boolean      @default(true) @map("marketing_opt_in")
+  unsubscribedAt       DateTime?    @map("unsubscribed_at") @db.Timestamptz(3)
+  manuallyEditedFields String[]     @default([]) @map("manually_edited_fields")
+  notes                String       @default("")
+  createdAt            DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  company              Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  contact              Contact?     @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  assignedUser         User?        @relation("CustomerAssignedUser", fields: [assignedUserId], references: [id], onDelete: SetNull)
+  leads                Lead[]
+  quotes               Quote[]
+  orders               SalesOrder[]
+  invoices             Invoice[]
+  emailMessages        EmailMessage[]
+  activities           ActivityLog[]
+
+  @@unique([companyId, accountCode])
+  @@index([companyId, status])
+  @@index([contactId])
+  @@index([assignedUserId])
+  @@map("customers")
+}
+
+model Lead {
+  id                   String         @id @default(uuid()) @db.Uuid
+  companyId            String         @map("company_id") @db.Uuid
+  contactId            String?        @map("contact_id") @db.Uuid
+  customerId           String?        @map("customer_id") @db.Uuid
+  name                 String
+  companyName          String         @map("company_name")
+  email                String         @default("")
+  emailNormalized      String?        @map("email_normalized")
+  phone                String         @default("")
+  phoneNormalized      String?        @map("phone_normalized")
+  source               String         @default("Inbound Web")
+  owner                String         @default("")
+  ownerUserId          String?        @map("owner_user_id") @db.Uuid
+  estimatedValue       Decimal        @default(0) @map("estimated_value") @db.Decimal(14, 2)
+  expectedCloseDate    String         @default("") @map("expected_close_date")
+  status               String         @default("New")
+  notes                String         @default("")
+  nextFollowUp         String         @default("") @map("next_follow_up")
+  archived             Boolean        @default(false)
+  marketingOptIn       Boolean        @default(true) @map("marketing_opt_in")
+  unsubscribedAt       DateTime?      @map("unsubscribed_at") @db.Timestamptz(3)
+  manuallyEditedFields String[]       @default([]) @map("manually_edited_fields")
+  lastActivityAt       DateTime       @default(now()) @map("last_activity_at") @db.Timestamptz(3)
+  createdAt            DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  company              Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  contact              Contact?       @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  customer             Customer?      @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  ownerUser            User?          @relation("LeadOwnerUser", fields: [ownerUserId], references: [id], onDelete: SetNull)
+  followUps            FollowUpTask[]
+  quotes               Quote[]
+  emailMessages        EmailMessage[]
+
+  @@index([companyId, status, archived])
+  @@index([contactId])
+  @@index([customerId])
+  @@index([ownerUserId])
+  @@map("leads")
+}
+
+model FollowUpTask {
+  id          String    @id @default(uuid()) @db.Uuid
+  companyId   String    @map("company_id") @db.Uuid
+  leadId      String    @map("lead_id") @db.Uuid
+  title       String
+  dueDate     String    @map("due_date")
+  priority    String    @default("Medium")
+  owner       String    @default("")
+  completed   Boolean   @default(false)
+  completedAt DateTime? @map("completed_at") @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  company     Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  lead        Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, dueDate, completed])
+  @@index([leadId])
+  @@map("follow_up_tasks")
+}
+
+model Product {
+  id               String               @id @default(uuid()) @db.Uuid
+  companyId        String               @map("company_id") @db.Uuid
+  sku              String
+  name             String
+  category         String               @default("General")
+  unit             String               @default("Unit")
+  unitPrice        Decimal              @default(0) @map("unit_price") @db.Decimal(14, 2)
+  cost             Decimal              @default(0) @db.Decimal(14, 2)
+  stockQuantity    Int                  @default(0) @map("stock_quantity")
+  reorderLevel     Int                  @default(0) @map("reorder_level")
+  active           Boolean              @default(true)
+  version          Int                  @default(1)
+  createdAt        DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  company          Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  stockAdjustments StockAdjustment[]
+  quoteItems       QuoteLineItem[]
+  orderItems       SalesOrderLineItem[]
+  invoiceItems     InvoiceLineItem[]
+
+  @@unique([companyId, sku])
+  @@index([companyId, active])
+  @@map("products")
+}
+
+model StockAdjustment {
+  id               String   @id @default(uuid()) @db.Uuid
+  companyId        String   @map("company_id") @db.Uuid
+  productId        String   @map("product_id") @db.Uuid
+  sku              String
+  productName      String   @map("product_name")
+  type             String
+  quantityChange   Int      @map("quantity_change")
+  previousQuantity Int      @map("previous_quantity")
+  newQuantity      Int      @map("new_quantity")
+  reason           String
+  referenceId      String?  @map("reference_id")
+  performedBy      String   @map("performed_by")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  company          Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  product          Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, createdAt])
+  @@index([productId])
+  @@map("stock_adjustments")
+}
+
+model Quote {
+  id               String          @id @default(uuid()) @db.Uuid
+  companyId        String          @map("company_id") @db.Uuid
+  quoteNumber      String          @map("quote_number")
+  customerId       String          @map("customer_id") @db.Uuid
+  contactId        String?         @map("contact_id") @db.Uuid
+  leadId           String?         @map("lead_id") @db.Uuid
+  owner            String          @default("")
+  issueDate        String          @map("issue_date")
+  expiryDate       String          @map("expiry_date")
+  status           String          @default("Draft")
+  subtotal         Decimal         @default(0) @db.Decimal(14, 2)
+  discountPercent  Decimal         @default(0) @map("discount_percent") @db.Decimal(6, 2)
+  discountAmount   Decimal         @default(0) @map("discount_amount") @db.Decimal(14, 2)
+  taxRate          Decimal         @default(0) @map("tax_rate") @db.Decimal(6, 3)
+  taxAmount        Decimal         @default(0) @map("tax_amount") @db.Decimal(14, 2)
+  total            Decimal         @default(0) @db.Decimal(14, 2)
+  notes            String          @default("")
+  convertedOrderId String?         @map("converted_order_id") @db.Uuid
+  createdAt        DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  company          Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  customer         Customer        @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  contact          Contact?        @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  lead             Lead?           @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  lineItems        QuoteLineItem[]
+  orders           SalesOrder[]
+  emailMessages    EmailMessage[]
+
+  @@unique([companyId, quoteNumber])
+  @@index([companyId, status])
+  @@index([customerId])
+  @@index([contactId])
+  @@index([leadId])
+  @@map("quotes")
+}
+
+model QuoteLineItem {
+  id          String  @id @default(uuid()) @db.Uuid
+  quoteId     String  @map("quote_id") @db.Uuid
+  productId   String  @map("product_id") @db.Uuid
+  sku         String
+  productName String  @map("product_name")
+  unit        String
+  quantity    Int
+  unitPrice   Decimal @map("unit_price") @db.Decimal(14, 2)
+  lineTotal   Decimal @map("line_total") @db.Decimal(14, 2)
+  sortOrder   Int     @default(0) @map("sort_order")
+
+  quote       Quote   @relation(fields: [quoteId], references: [id], onDelete: Cascade)
+  product     Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([quoteId])
+  @@index([productId])
+  @@map("quote_line_items")
+}
+
+model SalesOrder {
+  id              String               @id @default(uuid()) @db.Uuid
+  companyId       String               @map("company_id") @db.Uuid
+  orderNumber     String               @map("order_number")
+  customerId      String               @map("customer_id") @db.Uuid
+  contactId       String?              @map("contact_id") @db.Uuid
+  quoteId         String?              @map("quote_id") @db.Uuid
+  quoteNumber     String?              @map("quote_number")
+  owner           String               @default("")
+  orderDate       String               @map("order_date")
+  status          String               @default("Confirmed")
+  paymentStatus   String               @default("Unpaid") @map("payment_status")
+  deliveryStatus  String               @default("Not Shipped") @map("delivery_status")
+  subtotal        Decimal              @default(0) @db.Decimal(14, 2)
+  discountPercent Decimal              @default(0) @map("discount_percent") @db.Decimal(6, 2)
+  discountAmount  Decimal              @default(0) @map("discount_amount") @db.Decimal(14, 2)
+  taxRate         Decimal              @default(0) @map("tax_rate") @db.Decimal(6, 3)
+  taxAmount       Decimal              @default(0) @map("tax_amount") @db.Decimal(14, 2)
+  total           Decimal              @default(0) @db.Decimal(14, 2)
+  notes           String               @default("")
+  createdAt       DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime             @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  company         Company              @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  customer        Customer             @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  contact         Contact?             @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  quote           Quote?               @relation(fields: [quoteId], references: [id], onDelete: SetNull)
+  lineItems       SalesOrderLineItem[]
+  invoices        Invoice[]
+  emailMessages   EmailMessage[]
+
+  @@unique([companyId, orderNumber])
+  @@index([companyId, orderDate])
+  @@index([customerId])
+  @@index([contactId])
+  @@index([quoteId])
+  @@map("sales_orders")
+}
+
+model SalesOrderLineItem {
+  id          String     @id @default(uuid()) @db.Uuid
+  orderId     String     @map("order_id") @db.Uuid
+  productId   String     @map("product_id") @db.Uuid
+  sku         String
+  productName String     @map("product_name")
+  unit        String
+  quantity    Int
+  unitPrice   Decimal    @map("unit_price") @db.Decimal(14, 2)
+  lineTotal   Decimal    @map("line_total") @db.Decimal(14, 2)
+  sortOrder   Int        @default(0) @map("sort_order")
+
+  order       SalesOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product     Product    @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@index([productId])
+  @@map("sales_order_line_items")
+}
+
+model Invoice {
+  id             String            @id @default(uuid()) @db.Uuid
+  companyId      String            @map("company_id") @db.Uuid
+  invoiceNumber  String            @map("invoice_number")
+  orderId        String            @map("order_id") @db.Uuid
+  orderNumber    String            @map("order_number")
+  customerId     String            @map("customer_id") @db.Uuid
+  contactId      String?           @map("contact_id") @db.Uuid
+  issueDate      String            @map("issue_date")
+  dueDate        String            @map("due_date")
+  status         String            @default("Unpaid")
+  subtotal       Decimal           @default(0) @db.Decimal(14, 2)
+  discountAmount Decimal           @default(0) @map("discount_amount") @db.Decimal(14, 2)
+  taxAmount      Decimal           @default(0) @map("tax_amount") @db.Decimal(14, 2)
+  total          Decimal           @default(0) @db.Decimal(14, 2)
+  amountPaid     Decimal           @default(0) @map("amount_paid") @db.Decimal(14, 2)
+  balanceDue     Decimal           @default(0) @map("balance_due") @db.Decimal(14, 2)
+  notes          String            @default("")
+  createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime          @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  company        Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  order          SalesOrder        @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  customer       Customer          @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  contact        Contact?          @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  lineItems      InvoiceLineItem[]
+  payments       PaymentRecord[]
+  emailMessages  EmailMessage[]
+
+  @@unique([companyId, invoiceNumber])
+  @@index([companyId, status, dueDate])
+  @@index([orderId])
+  @@index([customerId])
+  @@index([contactId])
+  @@map("invoices")
+}
+
+model InvoiceLineItem {
+  id          String  @id @default(uuid()) @db.Uuid
+  invoiceId   String  @map("invoice_id") @db.Uuid
+  productId   String  @map("product_id") @db.Uuid
+  sku         String
+  productName String  @map("product_name")
+  unit        String
+  quantity    Int
+  unitPrice   Decimal @map("unit_price") @db.Decimal(14, 2)
+  lineTotal   Decimal @map("line_total") @db.Decimal(14, 2)
+  sortOrder   Int     @default(0) @map("sort_order")
+
+  invoice     Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  product     Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([invoiceId])
+  @@index([productId])
+  @@map("invoice_line_items")
+}
+
+model PaymentRecord {
+  id         String   @id @default(uuid()) @db.Uuid
+  companyId  String   @map("company_id") @db.Uuid
+  invoiceId  String   @map("invoice_id") @db.Uuid
+  amount     Decimal  @db.Decimal(14, 2)
+  date       String
+  method     String
+  reference  String   @default("")
+  notes      String   @default("")
+  recordedBy String   @map("recorded_by")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  company    Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  invoice    Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, createdAt])
+  @@index([invoiceId])
+  @@map("payments")
+}
+
+model ActivityLog {
+  id          String    @id @default(uuid()) @db.Uuid
+  companyId   String    @map("company_id") @db.Uuid
+  entityType  String    @map("entity_type")
+  entityId    String    @map("entity_id")
+  customerId  String?   @map("customer_id") @db.Uuid
+  contactId   String?   @map("contact_id") @db.Uuid
+  title       String
+  description String
+  actor       String
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  company     Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  customer    Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  contact     Contact?  @relation(fields: [contactId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, createdAt])
+  @@index([customerId])
+  @@index([contactId])
+  @@map("activity_logs")
+}
+
+model IntegrationConnection {
+  id                   String              @id @default(uuid()) @db.Uuid
+  companyId            String              @map("company_id") @db.Uuid
+  provider             IntegrationProvider
+  status               IntegrationStatus   @default(DISCONNECTED)
+  accountEmail         String?             @map("account_email")
+  displayName          String?             @map("display_name")
+  scopes               String[]            @default([])
+  encryptedCredentials String?             @map("encrypted_credentials")
+  lastVerifiedAt       DateTime?           @map("last_verified_at") @db.Timestamptz(3)
+  lastSyncAt           DateTime?           @map("last_sync_at") @db.Timestamptz(3)
+  syncCursor           String?             @map("sync_cursor")
+  lastError            String?             @map("last_error")
+  metadataJson         Json                @default("{}") @map("metadata_json")
+  connectedByUserId    String?             @map("connected_by_user_id") @db.Uuid
+  createdAt            DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  company              Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@unique([companyId, provider])
+  @@index([companyId])
+  @@map("integration_connections")
+}
+
+model SyncLog {
+  id                String        @id @default(uuid()) @db.Uuid
+  companyId         String        @map("company_id") @db.Uuid
+  provider          SyncProvider
+  status            SyncRunStatus @default(RUNNING)
+  importedCount     Int           @default(0) @map("imported_count")
+  updatedCount      Int           @default(0) @map("updated_count")
+  skippedCount      Int           @default(0) @map("skipped_count")
+  conflictCount     Int           @default(0) @map("conflict_count")
+  errorMessage      String?       @map("error_message")
+  detailsJson       Json          @default("{}") @map("details_json")
+  triggeredByUserId String?       @map("triggered_by_user_id") @db.Uuid
+  startedAt         DateTime      @default(now()) @map("started_at") @db.Timestamptz(3)
+  finishedAt        DateTime?     @map("finished_at") @db.Timestamptz(3)
+
+  company           Company       @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@index([companyId, startedAt])
+  @@map("sync_logs")
+}
+
+model EmailTemplate {
+  id        String         @id @default(uuid()) @db.Uuid
+  companyId String         @map("company_id") @db.Uuid
+  key       String
+  name      String
+  category  String
+  subject   String
+  bodyHtml  String         @map("body_html")
+  bodyText  String         @map("body_text")
+  isSystem  Boolean        @default(false) @map("is_system")
+  active    Boolean        @default(true)
+  createdAt DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  company   Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  messages  EmailMessage[]
+
+  @@unique([companyId, key])
+  @@index([companyId])
+  @@map("email_templates")
+}
+
+model EmailMessage {
+  id                 String              @id @default(uuid()) @db.Uuid
+  companyId          String              @map("company_id") @db.Uuid
+  provider           EmailProvider
+  status             EmailDeliveryStatus @default(QUEUED)
+  fromEmail          String              @map("from_email")
+  toEmail            String              @map("to_email")
+  ccEmail            String?             @map("cc_email")
+  subject            String
+  bodyHtml           String              @map("body_html")
+  bodyText           String              @map("body_text")
+  templateId         String?             @map("template_id") @db.Uuid
+  contactId          String?             @map("contact_id") @db.Uuid
+  customerId         String?             @map("customer_id") @db.Uuid
+  leadId             String?             @map("lead_id") @db.Uuid
+  quoteId            String?             @map("quote_id") @db.Uuid
+  orderId            String?             @map("order_id") @db.Uuid
+  invoiceId          String?             @map("invoice_id") @db.Uuid
+  attachmentType     EmailAttachmentType @default(NONE) @map("attachment_type")
+  attachmentId       String?             @map("attachment_id")
+  attachmentFilename String?             @map("attachment_filename")
+  providerMessageId  String?             @map("provider_message_id")
+  retryCount         Int                 @default(0) @map("retry_count")
+  maxRetries         Int                 @default(3) @map("max_retries")
+  lastError          String?             @map("last_error")
+  scheduledFor       DateTime?           @map("scheduled_for") @db.Timestamptz(3)
+  sentAt             DateTime?           @map("sent_at") @db.Timestamptz(3)
+  sentByUserId       String?             @map("sent_by_user_id") @db.Uuid
+  automationJobId    String?             @map("automation_job_id") @db.Uuid
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  company            Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  template           EmailTemplate?      @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  contact            Contact?            @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  customer           Customer?           @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  lead               Lead?               @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  quote              Quote?              @relation(fields: [quoteId], references: [id], onDelete: SetNull)
+  order              SalesOrder?         @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  invoice            Invoice?            @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  sentBy             User?               @relation("EmailSender", fields: [sentByUserId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, createdAt])
+  @@index([companyId, status, scheduledFor])
+  @@index([contactId])
+  @@index([customerId])
+  @@index([leadId])
+  @@index([quoteId])
+  @@index([orderId])
+  @@index([invoiceId])
+  @@index([templateId])
+  @@index([sentByUserId])
+  @@map("email_messages")
+}
+
+model AutomationConfig {
+  id                              String    @id @default(uuid()) @db.Uuid
+  companyId                       String    @unique @map("company_id") @db.Uuid
+  autoSendCustomerEmailsApproved  Boolean   @default(false) @map("auto_send_customer_emails_approved")
+  approvedByUserId                String?   @map("approved_by_user_id") @db.Uuid
+  approvedAt                      DateTime? @map("approved_at") @db.Timestamptz(3)
+  enableNewLeadNotification       Boolean   @default(true) @map("enable_new_lead_notification")
+  newLeadAutoEmail                Boolean   @default(false) @map("new_lead_auto_email")
+  enableOverdueFollowUpAlert      Boolean   @default(true) @map("enable_overdue_followup_alert")
+  enableStalledOpportunityAlert   Boolean   @default(true) @map("enable_stalled_opportunity_alert")
+  stalledOpportunityDays          Int       @default(7) @map("stalled_opportunity_days")
+  enableRepDueTodayNotify         Boolean   @default(true) @map("enable_rep_due_today_notify")
+  followUpAutoEmail               Boolean   @default(false) @map("follow_up_auto_email")
+  enableQuoteFollowUpAlert        Boolean   @default(true) @map("enable_quote_followup_alert")
+  quoteFollowUpDays               Int       @default(3) @map("quote_followup_days")
+  quoteFollowUpAutoEmail          Boolean   @default(false) @map("quote_followup_auto_email")
+  enableHighDiscountManagerAlert  Boolean   @default(true) @map("enable_high_discount_manager_alert")
+  quoteDiscountThresholdPercent   Decimal   @default(15) @map("quote_discount_threshold_percent") @db.Decimal(5, 2)
+  enableLowStockAlert             Boolean   @default(true) @map("enable_low_stock_alert")
+  enableCustomerReorderReminder   Boolean   @default(true) @map("enable_customer_reorder_reminder")
+  customerReorderReminderDays     Int       @default(30) @map("customer_reorder_reminder_days")
+  reorderAutoEmail                Boolean   @default(false) @map("reorder_auto_email")
+  enableInvoiceDueReminder        Boolean   @default(true) @map("enable_invoice_due_reminder")
+  invoiceDueSoonDays              Int       @default(3) @map("invoice_due_soon_days")
+  enableOverdueInvoiceNotification Boolean  @default(true) @map("enable_overdue_invoice_notification")
+  invoiceOverdueAutoEmail         Boolean   @default(false) @map("invoice_overdue_auto_email")
+  enablePaymentConfirmation       Boolean   @default(true) @map("enable_payment_confirmation")
+  paymentConfirmationAutoEmail    Boolean   @default(false) @map("payment_confirmation_auto_email")
+  lastEvaluatedAt                 DateTime? @map("last_evaluated_at") @db.Timestamptz(3)
+  createdAt                       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt                       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  company                         Company   @relation(fields: [companyId], references: [id], onDelete: Cascade)
+
+  @@map("automation_configs")
+}
+
+model AutomationJob {
+  id          String              @id @default(uuid()) @db.Uuid
+  companyId   String              @map("company_id") @db.Uuid
+  ruleKey     String              @map("rule_key")
+  dedupeKey   String              @map("dedupe_key")
+  entityType  String              @map("entity_type")
+  entityId    String              @map("entity_id")
+  status      AutomationJobStatus @default(PENDING)
+  attempts    Int                 @default(0)
+  maxAttempts Int                 @default(3) @map("max_attempts")
+  bullmqJobId String?             @map("bullmq_job_id")
+  payloadJson Json                @default("{}") @map("payload_json")
+  scheduledAt DateTime            @default(now()) @map("scheduled_at") @db.Timestamptz(3)
+  nextRetryAt DateTime?           @map("next_retry_at") @db.Timestamptz(3)
+  processedAt DateTime?           @map("processed_at") @db.Timestamptz(3)
+  lastError   String?             @map("last_error")
+  createdAt   DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  company     Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  logs        AutomationExecutionLog[]
+
+  @@unique([companyId, dedupeKey])
+  @@index([companyId, status, scheduledAt])
+  @@map("automation_jobs")
+}
+
+model AutomationExecutionLog {
+  id           String         @id @default(uuid()) @db.Uuid
+  companyId    String         @map("company_id") @db.Uuid
+  jobId        String?        @map("job_id") @db.Uuid
+  ruleKey      String         @map("rule_key")
+  entityType   String         @map("entity_type")
+  entityId     String         @map("entity_id")
+  actionType   String         @map("action_type")
+  status       String
+  message      String
+  metadataJson Json           @default("{}") @map("metadata_json")
+  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  company      Company        @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  job          AutomationJob? @relation(fields: [jobId], references: [id], onDelete: SetNull)
+
+  @@index([companyId, createdAt])
+  @@index([jobId])
+  @@map("automation_execution_logs")
 }
 
 model IdempotencyRecord {

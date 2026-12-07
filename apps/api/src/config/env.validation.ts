@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-const optionalNonEmptyUrl = z
+const optionalNonEmptyString = z
   .string()
   .trim()
   .optional()
@@ -13,11 +13,25 @@ export const envSchema = z
       .default('development'),
     API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
     WEB_ORIGIN: z.string().trim().default('http://localhost:3000'),
-    DATABASE_URL: optionalNonEmptyUrl,
-    DIRECT_URL: optionalNonEmptyUrl,
-    REDIS_URL: optionalNonEmptyUrl,
-    JWT_ACCESS_SECRET: optionalNonEmptyUrl,
-    JWT_REFRESH_SECRET: optionalNonEmptyUrl,
+    APP_URL: optionalNonEmptyString,
+    API_URL: optionalNonEmptyString,
+    SUPABASE_URL: optionalNonEmptyString,
+    SUPABASE_PUBLISHABLE_KEY: optionalNonEmptyString,
+    DATABASE_URL: optionalNonEmptyString,
+    DIRECT_URL: optionalNonEmptyString,
+    REDIS_URL: optionalNonEmptyString,
+    JWT_ACCESS_SECRET: optionalNonEmptyString,
+    JWT_REFRESH_SECRET: optionalNonEmptyString,
+    INTEGRATION_ENCRYPTION_KEY: optionalNonEmptyString,
+    GOOGLE_CLIENT_ID: optionalNonEmptyString,
+    GOOGLE_CLIENT_SECRET: optionalNonEmptyString,
+    GOOGLE_REDIRECT_URI: optionalNonEmptyString,
+    SMTP_HOST: optionalNonEmptyString,
+    SMTP_PORT: z.coerce.number().int().min(1).max(65535).optional(),
+    SMTP_SECURE: optionalNonEmptyString,
+    SMTP_USER: optionalNonEmptyString,
+    SMTP_PASS: optionalNonEmptyString,
+    EMAIL_FROM: optionalNonEmptyString,
     LOG_LEVEL: z
       .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
       .default('info'),
@@ -37,12 +51,20 @@ export const envSchema = z
         message: 'REDIS_URL must start with redis:// or rediss://',
       });
     }
+    if (env.SUPABASE_URL && !/^https?:\/\//i.test(env.SUPABASE_URL)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['SUPABASE_URL'],
+        message: 'SUPABASE_URL must be a valid HTTP(S) URL',
+      });
+    }
     if (env.NODE_ENV === 'production') {
       const required: Array<keyof typeof env> = [
         'DATABASE_URL',
         'REDIS_URL',
-        'JWT_ACCESS_SECRET',
-        'JWT_REFRESH_SECRET',
+        'SUPABASE_URL',
+        'SUPABASE_PUBLISHABLE_KEY',
+        'INTEGRATION_ENCRYPTION_KEY',
       ];
       for (const key of required) {
         if (!env[key]) {
@@ -53,18 +75,15 @@ export const envSchema = z
           });
         }
       }
-      if (env.JWT_ACCESS_SECRET && env.JWT_ACCESS_SECRET.length < 32) {
+      if (
+        env.INTEGRATION_ENCRYPTION_KEY &&
+        env.INTEGRATION_ENCRYPTION_KEY.length < 32
+      ) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ['JWT_ACCESS_SECRET'],
-          message: 'JWT_ACCESS_SECRET must be at least 32 characters in production.',
-        });
-      }
-      if (env.JWT_REFRESH_SECRET && env.JWT_REFRESH_SECRET.length < 32) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ['JWT_REFRESH_SECRET'],
-          message: 'JWT_REFRESH_SECRET must be at least 32 characters in production.',
+          path: ['INTEGRATION_ENCRYPTION_KEY'],
+          message:
+            'INTEGRATION_ENCRYPTION_KEY must be at least 32 characters in production.',
         });
       }
     }

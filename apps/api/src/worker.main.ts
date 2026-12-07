@@ -2,7 +2,9 @@ import 'reflect-metadata';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Logger } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
 import { PrismaClient } from '@prisma/client';
+import { AppModule } from './app.module';
 import { validateEnv } from './config/env.validation';
 import { createSystemHealthWorker } from './workers/system-health.processor';
 
@@ -42,12 +44,19 @@ async function bootstrapWorker(): Promise<void> {
   const prisma = new PrismaClient();
   await prisma.$connect();
 
-  const worker = createSystemHealthWorker(env.REDIS_URL, prisma);
-  logger.log('SalesFlow BullMQ worker connected and listening for jobs.');
+  const appContext = await NestFactory.createApplicationContext(AppModule, {
+    logger: ['log', 'warn', 'error'],
+  });
+
+  const healthWorker = createSystemHealthWorker(env.REDIS_URL, prisma);
+  logger.log(
+    'SalesFlow BullMQ workers connected (system-health, email-dispatch, automation-engine).',
+  );
 
   const shutdown = async () => {
     logger.log('Shutting down worker gracefully...');
-    await worker.close();
+    await healthWorker.close();
+    await appContext.close();
     await prisma.$disconnect();
     process.exit(0);
   };

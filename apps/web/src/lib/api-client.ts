@@ -6,9 +6,13 @@ import type {
 
 export class ApiClientError extends Error {
   readonly status: number;
-  readonly problem?: ProblemDetails;
+  readonly problem?: ProblemDetails & { conflicts?: unknown[] };
 
-  constructor(message: string, status: number, problem?: ProblemDetails) {
+  constructor(
+    message: string,
+    status: number,
+    problem?: ProblemDetails & { conflicts?: unknown[] },
+  ) {
     super(message);
     this.name = 'ApiClientError';
     this.status = status;
@@ -25,7 +29,9 @@ export function getApiBaseUrl(): string {
 
 async function parseErrorResponse(res: Response): Promise<ApiClientError> {
   try {
-    const body = (await res.json()) as Partial<ProblemDetails>;
+    const body = (await res.json()) as Partial<
+      ProblemDetails & { conflicts?: unknown[] }
+    >;
     const detail =
       body.detail || body.title || `API request failed with HTTP ${res.status}.`;
     return new ApiClientError(detail, res.status, {
@@ -36,6 +42,7 @@ async function parseErrorResponse(res: Response): Promise<ApiClientError> {
       instance: body.instance ?? '',
       requestId: body.requestId,
       fieldErrors: body.fieldErrors,
+      conflicts: body.conflicts,
     });
   } catch {
     return new ApiClientError(
@@ -69,4 +76,74 @@ export async function triggerWorkerPing(
     throw await parseErrorResponse(res);
   }
   return (await res.json()) as WorkerPingResponse;
+}
+
+export async function apiRequest<T>(
+  path: string,
+  options: {
+    method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+    body?: unknown;
+    accessToken: string;
+    companyId?: string | null;
+    fetchImpl?: typeof fetch;
+  },
+): Promise<T> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${options.accessToken}`,
+  };
+  if (options.companyId) {
+    headers['X-Company-Id'] = options.companyId;
+  }
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  const res = await fetchImpl(`${getApiBaseUrl()}/api/v1${path}`, {
+    method: options.method ?? 'GET',
+    headers,
+    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+    cache: 'no-store',
+  });
+
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  if (res.status === 204) {
+    return undefined as T;
+  }
+  const contentType = res.headers.get('content-type') ?? '';
+  if (contentType.includes('application/json')) {
+    return (await res.json()) as T;
+  }
+  return (await res.text()) as unknown as T;
+}
+
+export async function apiDownloadBlob(
+  path: string,
+  options: {
+    accessToken: string;
+    companyId: string;
+    filename: string;
+  },
+): Promise<void> {
+  const res = await fetch(`${getApiBaseUrl()}/api/v1${path}`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${options.accessToken}`,
+      'X-Company-Id': options.companyId,
+    },
+  });
+  if (!res.ok) {
+    throw await parseErrorResponse(res);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = options.filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }

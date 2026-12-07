@@ -4,10 +4,14 @@
   --color-lavender-50: #f6f6fe;
   --color-lavender-100: #ededfc;
   --color-lavender-200: #dcdbf9;
+  --color-lavender-300: #c0bef4;
+  --color-lavender-400: #9b97ec;
   --color-lavender-500: #7570e6;
   --color-lavender-600: #6360ea;
   --color-lavender-700: #524ed4;
+  --color-lavender-800: #423fb0;
   --color-navy-900: #17162e;
+  --color-navy-800: #232240;
 }
 
 @layer base {
@@ -18,6 +22,8 @@
     --border-subtle: #e7e6f5;
     --text-primary: #17162e;
     --text-secondary: #64657e;
+    color-scheme: light;
+    font-family: Inter, "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   }
 
   .dark {
@@ -30,8 +36,31 @@
   }
 
   body {
-    background-color: var(--bg-canvas);
-    color: var(--text-primary);
-    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    margin: 0;
+    background-color: #eceef9;
+    color: #17162e;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #d2d4e8;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #a5a8c9;
 }

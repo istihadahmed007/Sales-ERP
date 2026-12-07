@@ -1,5 +1,5 @@
-import { FoundationConsole } from '@/components/FoundationConsole';
+import { DashboardPage } from '@/features/dashboard/DashboardPage';
 
 export default function HomePage() {
-  return <FoundationConsole />;
+  return <DashboardPage />;
 }
