@@ -16,7 +16,11 @@ export function createSystemHealthWorker(
   prisma: PrismaClient,
 ): Worker<SystemHealthJobPayload> {
   const logger = new Logger('SystemHealthWorker');
-  const connection = buildRedisConnectionOptions(redisUrl);
+  const connection = {
+    ...buildRedisConnectionOptions(redisUrl),
+    lazyConnect: false,
+    enableOfflineQueue: true,
+  };
 
   const worker = new Worker<SystemHealthJobPayload>(
     SYSTEM_HEALTH_QUEUE,

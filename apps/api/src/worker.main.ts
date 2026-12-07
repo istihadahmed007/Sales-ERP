@@ -8,12 +8,19 @@ import { createSystemHealthWorker } from './workers/system-health.processor';
 
 function loadLocalEnv(): void {
   const candidates = [
-    resolve(process.cwd(), '.env'),
+    resolve(process.cwd(), '../../.env.local'),
     resolve(process.cwd(), '../../.env'),
+    resolve(process.cwd(), '.env.local'),
+    resolve(process.cwd(), '.env'),
   ];
   for (const filePath of candidates) {
     if (existsSync(filePath) && typeof process.loadEnvFile === 'function') {
       process.loadEnvFile(filePath);
+      for (const key of ['DATABASE_URL', 'DIRECT_URL', 'REDIS_URL']) {
+        if (process.env[key] === '') {
+          delete process.env[key];
+        }
+      }
     }
   }
 }
