@@ -10,9 +10,9 @@
     "dev:api": "npm run dev --workspace=@salesflow/api",
     "dev:worker": "npm run dev:worker --workspace=@salesflow/api",
     "dev:web": "npm run dev --workspace=@salesflow/web",
-    "build": "npm run build --workspace=@salesflow/shared-types && npm run build --workspace=@salesflow/api && npm run build --workspace=@salesflow/web",
+    "build": "npm run prisma:generate && npm run build --workspace=@salesflow/shared-types && npm run build --workspace=@salesflow/api && npm run build --workspace=@salesflow/web",
     "test": "npm run test --workspace=@salesflow/api && npm run test --workspace=@salesflow/web",
-    "lint": "npm run lint --workspace=@salesflow/api && npm run lint --workspace=@salesflow/web",
+    "lint": "npm run prisma:generate && npm run lint --workspace=@salesflow/api && npm run lint --workspace=@salesflow/web",
     "prisma:generate": "npm run prisma:generate --workspace=@salesflow/api",
     "prisma:migrate": "npm run prisma:migrate --workspace=@salesflow/api"
   }
