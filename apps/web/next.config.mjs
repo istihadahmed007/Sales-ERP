@@ -1,9 +1,8 @@
-import type { NextConfig } from 'next';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-function loadRootPublicEnv(): Record<string, string> {
-  const result: Record<string, string> = {};
+function loadRootPublicEnv() {
+  const result = {};
   const candidates = [
     resolve(process.cwd(), '../../.env'),
     resolve(process.cwd(), '../../.env.local'),
@@ -17,7 +16,7 @@ function loadRootPublicEnv(): Record<string, string> {
       const eq = trimmed.indexOf('=');
       if (eq <= 0) continue;
       const key = trimmed.slice(0, eq).trim();
-      const val = trimmed.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+      const val = trimmed.slice(eq + 1).trim().replace(/^['"]|['"]$/g, '');
       if (key.startsWith('NEXT_PUBLIC_') && val) {
         result[key] = val;
       }
@@ -28,10 +27,8 @@ function loadRootPublicEnv(): Record<string, string> {
 
 const rootPublicEnv = loadRootPublicEnv();
 
-const nextConfig: NextConfig = {
-  ...(process.env.NEXT_STANDALONE === '1'
-    ? { output: 'standalone' as const }
-    : {}),
+const nextConfig = {
+  ...(process.env.NEXT_STANDALONE === '1' ? { output: 'standalone' } : {}),
   transpilePackages: ['@salesflow/shared-types'],
   env: {
     NEXT_PUBLIC_API_URL:
