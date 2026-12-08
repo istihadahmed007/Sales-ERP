@@ -15,5 +15,8 @@
     "lint": "npm run prisma:generate && npm run lint --workspace=@salesflow/api && npm run lint --workspace=@salesflow/web",
     "prisma:generate": "npm run prisma:generate --workspace=@salesflow/api",
     "prisma:migrate": "npm run prisma:migrate --workspace=@salesflow/api"
+  },
+  "overrides": {
+    "lightningcss": "npm:lightningcss-wasm@1.33.0"
   }
 }
