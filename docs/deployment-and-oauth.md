@@ -132,7 +132,7 @@ npm run build
 
 ### 5.3 Process Management (PM2)
 
-Start the Next.js web app and the NestJS API (which includes BullMQ workers and `@Cron` automation schedules, plus optional standalone worker scaling):
+Start the Next.js web app and the NestJS API (which includes BullMQ workers and `@Cron` automation schedules, plus optional standalone worker scaling). The web app is configured with Next.js standalone output because its auth callback and customer detail route require a Node.js runtime; do not configure it as a static/Vite site or set an output directory such as `dist` or `out`.
 
 ```bash
 # 1. Start NestJS API server (port 4000)
@@ -141,8 +141,12 @@ pm2 start apps/api/dist/main.js --name salesflow-api --cwd /var/www/sales-erp/ap
 # 2. Optional dedicated worker process for isolated background processing
 pm2 start apps/api/dist/worker.main.js --name salesflow-worker --cwd /var/www/sales-erp/apps/api
 
-# 3. Start Next.js production server (port 3000)
-pm2 start npm --name salesflow-web --cwd /var/www/sales-erp/apps/web -- run start
+# 3. Complete the standalone Next.js server bundle and start it (port 3000)
+mkdir -p apps/web/.next/standalone/apps/web/.next
+cp -a apps/web/.next/static apps/web/.next/standalone/apps/web/.next/
+pm2 start apps/web/server.js --name salesflow-web \
+  --cwd /var/www/sales-erp/apps/web/.next/standalone \
+  --interpreter node
 
 pm2 save
 pm2 startup

@@ -29,9 +29,9 @@ function loadRootPublicEnv(): Record<string, string> {
 const rootPublicEnv = loadRootPublicEnv();
 
 const nextConfig: NextConfig = {
-  ...(process.env.NEXT_STANDALONE === '1'
-    ? { output: 'standalone' as const }
-    : {}),
+  // This app uses dynamic routes, cookie-backed auth, and a route handler;
+  // it must be served by a Node.js runtime rather than exported as static files.
+  output: 'standalone',
   transpilePackages: ['@salesflow/shared-types'],
   env: {
     NEXT_PUBLIC_API_URL:
