@@ -58,7 +58,7 @@ export function InvoiceDetailDrawer({
     };
     const templateKeyMap = {
       send: 'invoice_send',
-      overdue: 'invoice_overdue',
+      overdue: 'overdue_invoice',
       receipt: 'payment_receipt',
     };
 

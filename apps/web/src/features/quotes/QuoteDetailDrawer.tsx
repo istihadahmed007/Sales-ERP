@@ -87,7 +87,7 @@ export function QuoteDetailDrawer({
       quoteId: quote.id,
       attachmentType: 'QUOTE_PDF',
       attachmentId: quote.id,
-      templateKey: 'quote_send',
+      templateKey: 'quote_sent',
       subject: `Quote ${quote.quoteNumber} from ${db.settings.companyName}`,
       bodyText: `Hello ${customer?.name || 'there'},\n\nPlease find attached Quote ${quote.quoteNumber} totaling ${formatCurrency(quote.total, currency)}, valid until ${quote.expiryDate}.\n\nLet us know if you would like to proceed.\n\nBest regards,\n${quote.owner}`,
     });

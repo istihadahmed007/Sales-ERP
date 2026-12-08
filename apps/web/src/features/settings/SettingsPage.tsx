@@ -83,13 +83,14 @@ export function SettingsPage() {
     ) {
       setTab(t);
     }
-    const oauthSuccess = searchParams.get('oauthSuccess');
+    const oauthSuccess =
+      searchParams.get('connected') ?? searchParams.get('oauthSuccess');
     const oauthError = searchParams.get('oauthError');
     if (oauthSuccess) {
       pushToast({
         type: 'success',
         title: 'Google Integration Connected',
-        description: oauthSuccess,
+        description: `${oauthSuccess.replace('_', ' ')} connected and verified.`,
       });
     } else if (oauthError) {
       pushToast({

@@ -96,7 +96,7 @@ export function IntegrationsPanel() {
     setError(null);
     try {
       const res = await apiRequest<DashboardPayload>(
-        '/api/v1/integrations/dashboard',
+        '/integrations/dashboard',
         { accessToken, companyId: activeCompanyId },
       );
       setData(res);
@@ -129,7 +129,7 @@ export function IntegrationsPanel() {
     setBusyKey(`start-${provider}`);
     try {
       const res = await apiRequest<{ authUrl: string }>(
-        `/api/v1/integrations/google/${provider}/start`,
+        `/integrations/google/${provider}/start`,
         { method: 'POST', accessToken, companyId: activeCompanyId },
       );
       window.location.href = res.authUrl;
@@ -152,7 +152,7 @@ export function IntegrationsPanel() {
     setBusyKey(`test-${provider}`);
     try {
       const res = await apiRequest<{ ok: boolean; detail: string }>(
-        `/api/v1/integrations/${provider}/test`,
+        `/integrations/${provider}/test`,
         { method: 'POST', accessToken, companyId: activeCompanyId },
       );
       pushToast({
@@ -178,7 +178,7 @@ export function IntegrationsPanel() {
     setBusyKey('sync-contacts');
     try {
       const summary = await apiRequest<SyncLogSummary>(
-        '/api/v1/integrations/google-contacts/sync',
+        '/integrations/google-contacts/sync',
         {
           method: 'POST',
           accessToken,
@@ -208,7 +208,7 @@ export function IntegrationsPanel() {
     if (!accessToken || !activeCompanyId) return;
     setBusyKey(`disconnect-${provider}`);
     try {
-      await apiRequest(`/api/v1/integrations/${provider}`, {
+      await apiRequest(`/integrations/${provider}`, {
         method: 'DELETE',
         accessToken,
         companyId: activeCompanyId,
@@ -234,7 +234,7 @@ export function IntegrationsPanel() {
     if (!accessToken || !activeCompanyId) return;
     setBusyKey('save-smtp');
     try {
-      await apiRequest('/api/v1/integrations/smtp/configure', {
+      await apiRequest('/integrations/smtp/configure', {
         method: 'POST',
         accessToken,
         companyId: activeCompanyId,
@@ -272,7 +272,7 @@ export function IntegrationsPanel() {
     setBusyKey('ping-worker');
     try {
       const res = await apiRequest<{ jobId: string; queue: string }>(
-        '/api/v1/health/worker-ping',
+        '/health/worker-ping',
         { method: 'POST', accessToken, companyId: activeCompanyId },
       );
       pushToast({
@@ -530,7 +530,9 @@ export function IntegrationsPanel() {
                 </button>
               )}
 
-              {isAdminOrOwner && googleContacts.status === 'CONNECTED' && (
+              {isAdminOrOwner &&
+                googleContacts.status !== 'DISCONNECTED' &&
+                googleContacts.status !== 'NOT_CONFIGURED' && (
                 <>
                   <button
                     type="button"
@@ -613,7 +615,9 @@ export function IntegrationsPanel() {
                 </button>
               )}
 
-              {isAdminOrOwner && gmailConn.status === 'CONNECTED' && (
+              {isAdminOrOwner &&
+                gmailConn.status !== 'DISCONNECTED' &&
+                gmailConn.status !== 'NOT_CONFIGURED' && (
                 <>
                   <button
                     type="button"
@@ -783,7 +787,9 @@ export function IntegrationsPanel() {
                   ? 'Verifying SMTP…'
                   : 'Save & Verify SMTP'}
               </button>
-              {smtpConn?.status === 'CONNECTED' && (
+              {smtpConn &&
+                smtpConn.status !== 'DISCONNECTED' &&
+                smtpConn.status !== 'NOT_CONFIGURED' && (
                 <>
                   <button
                     type="button"

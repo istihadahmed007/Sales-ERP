@@ -1,6 +1,13 @@
 'use client';
 
-import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ChangeEvent,
+  type FormEvent,
+} from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
@@ -141,26 +148,36 @@ export function ContactsPage() {
     setFormOpen(true);
   };
 
-  const openHistory = async (contactId: string) => {
-    if (!accessToken || !activeCompanyId) return;
-    setHistoryContactId(contactId);
-    setHistoryLoading(true);
-    try {
-      const data = await apiRequest<ContactCommunicationHistory>(
-        `/contacts/${contactId}/history`,
-        { accessToken, companyId: activeCompanyId },
-      );
-      setHistoryData(data);
-    } catch (err) {
-      pushToast({
-        type: 'error',
-        title: 'Could not load contact history',
-        description: err instanceof Error ? err.message : 'Request failed',
-      });
-    } finally {
-      setHistoryLoading(false);
+  const openHistory = useCallback(
+    async (contactId: string) => {
+      if (!accessToken || !activeCompanyId) return;
+      setHistoryContactId(contactId);
+      setHistoryLoading(true);
+      try {
+        const data = await apiRequest<ContactCommunicationHistory>(
+          `/contacts/${contactId}/history`,
+          { accessToken, companyId: activeCompanyId },
+        );
+        setHistoryData(data);
+      } catch (err) {
+        pushToast({
+          type: 'error',
+          title: 'Could not load contact history',
+          description: err instanceof Error ? err.message : 'Request failed',
+        });
+      } finally {
+        setHistoryLoading(false);
+      }
+    },
+    [accessToken, activeCompanyId, pushToast],
+  );
+
+  useEffect(() => {
+    const paramId = searchParams.get('contactId');
+    if (paramId && accessToken && activeCompanyId) {
+      void openHistory(paramId);
     }
-  };
+  }, [searchParams, accessToken, activeCompanyId, openHistory]);
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
