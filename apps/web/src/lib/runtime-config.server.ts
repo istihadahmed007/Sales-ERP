@@ -18,6 +18,8 @@ const ALLOWED_PUBLIC_KEYS = new Set([
   'SUPABASE_ANON_KEY',
   'NEXT_PUBLIC_API_URL',
   'API_URL',
+  'NEXT_PUBLIC_AUTH_MODE',
+  'AUTH_MODE',
 ]);
 
 function readPublicEnvFromFiles(): Record<string, string> {
@@ -70,15 +72,37 @@ export function resolveServerPublicConfig(): PublicRuntimeConfig {
   const isUnified =
     globalThis.process?.env?.['SALESFLOW_UNIFIED_SERVER'] === 'true';
   const fromEnv = getServerPublicConfig();
+  const explicitEnvAuthMode = (
+    globalThis.process?.env?.['NEXT_PUBLIC_AUTH_MODE'] ||
+    globalThis.process?.env?.['AUTH_MODE'] ||
+    ''
+  ).trim();
   if (
     fromEnv.supabaseUrl &&
     fromEnv.supabasePublishableKey &&
-    (isUnified || fromEnv.apiUrl)
+    (isUnified || fromEnv.apiUrl) &&
+    explicitEnvAuthMode
   ) {
     return fromEnv;
   }
 
   const fromFiles = readPublicEnvFromFiles();
+  const fileAuthMode = (
+    fromFiles.NEXT_PUBLIC_AUTH_MODE ||
+    fromFiles.AUTH_MODE ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  const authMode =
+    explicitEnvAuthMode
+      ? fromEnv.authMode
+      : fileAuthMode === 'disabled'
+        ? 'disabled'
+        : fileAuthMode === 'supabase'
+          ? 'supabase'
+          : fromEnv.authMode;
+
   return {
     supabaseUrl:
       fromEnv.supabaseUrl ||
@@ -104,5 +128,6 @@ export function resolveServerPublicConfig(): PublicRuntimeConfig {
           fromFiles.API_URL ||
           ''
         ).replace(/\/+$/, ''),
+    authMode,
   };
 }

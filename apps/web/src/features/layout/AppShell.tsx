@@ -55,6 +55,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const isBypass = BYPASS_SHELL_PREFIXES.some((p) => pathname.startsWith(p));
 
   const {
+    authMode,
     loading,
     error,
     bootstrap,
@@ -274,7 +275,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   ]);
 
   useEffect(() => {
-    if (isBypass) return;
+    if (isBypass || authMode === 'disabled') return;
     if (!loading && !bootstrap && !error) {
       const search =
         typeof window !== 'undefined' ? window.location.search : '';
@@ -285,7 +286,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           : '';
       router.replace(`/login${nextParam}`);
     }
-  }, [bootstrap, error, isBypass, loading, pathname, router]);
+  }, [authMode, bootstrap, error, isBypass, loading, pathname, router]);
 
   if (isBypass) {
     return (
@@ -306,7 +307,9 @@ export function AppShell({ children }: { children: ReactNode }) {
               Connecting to SalesFlow ERP
             </p>
             <p className="text-xs text-[#64657e]">
-              Verifying Supabase authentication and loading PostgreSQL workspace...
+              {authMode === 'disabled'
+                ? 'Loading PostgreSQL workspace...'
+                : 'Verifying Supabase authentication and loading PostgreSQL workspace...'}
             </p>
           </div>
         </div>
@@ -314,7 +317,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     );
   }
 
-  if (!loading && !bootstrap && !error) {
+  if (!loading && !bootstrap && !error && authMode !== 'disabled') {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#eceef9] p-4">
         <div className="flex items-center gap-3 rounded-2xl border border-[#e6e5f5] bg-white px-6 py-4 shadow-sm">
@@ -356,13 +359,15 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <RefreshCw className="h-3.5 w-3.5" />
                   Retry Connection
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void signOut()}
-                  className="rounded-xl border border-[#dfdef0] px-4 py-2 text-xs font-medium text-slate-700 hover:bg-lavender-50"
-                >
-                  Back to Login
-                </button>
+                {authMode !== 'disabled' && (
+                  <button
+                    type="button"
+                    onClick={() => void signOut()}
+                    className="rounded-xl border border-[#dfdef0] px-4 py-2 text-xs font-medium text-slate-700 hover:bg-lavender-50"
+                  >
+                    Back to Login
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -588,25 +593,36 @@ export function AppShell({ children }: { children: ReactNode }) {
               )}
             </div>
 
-            {/* Right: Authenticated User Role, Company Switcher, Notifications, Settings, Quick Action */}
+            {/* Right: Workspace Status, Company Switcher, Notifications, Settings, Quick Action */}
             <div className="order-2 flex shrink-0 items-center gap-2 md:order-3">
-              {bootstrap && bootstrap.companies.length > 1 && (
-                <select
-                  aria-label="Active company workspace"
-                  value={activeCompanyId ?? ''}
-                  onChange={(e) => {
-                    const nextId = e.target.value;
-                    void switchCompany(nextId).catch(() => undefined);
-                  }}
-                  className="h-9 max-w-[140px] rounded-xl border border-[#e7e6f5] bg-[#f8f8fe] px-2 text-xs font-medium text-navy-900 sm:max-w-none sm:px-2.5"
+              {authMode === 'disabled' && (
+                <span
+                  title="Temporary local development mode with authentication disabled. Enable AUTH_MODE=supabase before public deployment."
+                  className="hidden rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 md:inline-flex"
                 >
-                  {bootstrap.companies.map((c) => (
-                    <option key={c.companyId} value={c.companyId}>
-                      {c.name} ({c.currency})
-                    </option>
-                  ))}
-                </select>
+                  Dev Direct Access
+                </span>
               )}
+
+              {authMode !== 'disabled' &&
+                bootstrap &&
+                bootstrap.companies.length > 1 && (
+                  <select
+                    aria-label="Active company workspace"
+                    value={activeCompanyId ?? ''}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      void switchCompany(nextId).catch(() => undefined);
+                    }}
+                    className="h-9 max-w-[140px] rounded-xl border border-[#e7e6f5] bg-[#f8f8fe] px-2 text-xs font-medium text-navy-900 sm:max-w-none sm:px-2.5"
+                  >
+                    {bootstrap.companies.map((c) => (
+                      <option key={c.companyId} value={c.companyId}>
+                        {c.name} ({c.currency})
+                      </option>
+                    ))}
+                  </select>
+                )}
 
               <div className="hidden items-center gap-2 sm:flex">
                 <RoleBadge role={db.settings.currentUserRole} />
@@ -623,15 +639,17 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <Settings className="h-4 w-4" />
               </Link>
 
-              <button
-                type="button"
-                onClick={() => void signOut()}
-                title="Sign out"
-                aria-label="Sign out"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[#e7e6f5] bg-[#f8f8fe] text-[#4e4f68] transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700"
-              >
-                <LogOut className="h-4 w-4" />
-              </button>
+              {authMode !== 'disabled' && (
+                <button
+                  type="button"
+                  onClick={() => void signOut()}
+                  title="Sign out"
+                  aria-label="Sign out"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[#e7e6f5] bg-[#f8f8fe] text-[#4e4f68] transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700"
+                >
+                  <LogOut className="h-4 w-4" />
+                </button>
+              )}
 
               <div className="relative" ref={quickAddRef}>
                 <button

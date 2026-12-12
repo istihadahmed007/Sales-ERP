@@ -89,6 +89,7 @@ interface ContactCommunicationHistory {
 export function ContactsPage() {
   const {
     db,
+    authMode,
     accessToken,
     activeCompanyId,
     currency,
@@ -149,9 +150,13 @@ export function ContactsPage() {
     setFormOpen(true);
   };
 
+  const canCallApi = Boolean(
+    activeCompanyId && (authMode === 'disabled' || accessToken),
+  );
+
   const openHistory = useCallback(
     async (contactId: string) => {
-      if (!accessToken || !activeCompanyId) return;
+      if (!canCallApi || !activeCompanyId) return;
       setHistoryContactId(contactId);
       setHistoryLoading(true);
       try {
@@ -170,7 +175,7 @@ export function ContactsPage() {
         setHistoryLoading(false);
       }
     },
-    [accessToken, activeCompanyId, pushToast],
+    [accessToken, activeCompanyId, canCallApi, pushToast],
   );
 
   const paramContactId = searchParams.get('contactId');
@@ -179,14 +184,14 @@ export function ContactsPage() {
   useEffect(() => {
     if (
       paramContactId &&
-      accessToken &&
+      canCallApi &&
       activeCompanyId &&
       lastOpenedParamRef.current !== paramContactId
     ) {
       lastOpenedParamRef.current = paramContactId;
       void openHistory(paramContactId);
     }
-  }, [paramContactId, accessToken, activeCompanyId, openHistory]);
+  }, [paramContactId, canCallApi, activeCompanyId, openHistory]);
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
@@ -232,7 +237,7 @@ export function ContactsPage() {
   };
 
   const handleSyncGoogle = async () => {
-    if (!accessToken || !activeCompanyId) return;
+    if (!canCallApi || !activeCompanyId) return;
     setSyncingGoogle(true);
     try {
       const res = await apiRequest<{
@@ -332,7 +337,7 @@ export function ContactsPage() {
             <button
               type="button"
               onClick={() => {
-                if (!accessToken || !activeCompanyId) return;
+                if (!canCallApi || !activeCompanyId) return;
                 void apiDownloadBlob('/contacts/export-csv', {
                   accessToken,
                   companyId: activeCompanyId,

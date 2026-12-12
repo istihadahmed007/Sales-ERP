@@ -16,6 +16,8 @@ function hydrateRootPublicEnvIntoProcess() {
     'SUPABASE_PUBLISHABLE_KEY',
     'SUPABASE_PUBLISHABLE_DEFAULT_KEY',
     'SUPABASE_ANON_KEY',
+    'NEXT_PUBLIC_AUTH_MODE',
+    'AUTH_MODE',
   ]);
   const candidates = [
     resolve(process.cwd(), '../../.env'),

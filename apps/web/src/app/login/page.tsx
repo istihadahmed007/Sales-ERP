@@ -13,7 +13,7 @@ import { hydrateBrowserPublicConfig } from '@/lib/runtime-config';
 
 export default function LoginPage() {
   const router = useRouter();
-  const { syncSession } = useErp();
+  const { authMode, syncSession } = useErp();
   const [mode, setMode] = useState<'signin' | 'signup' | 'reset'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -28,6 +28,10 @@ export default function LoginPage() {
   );
 
   useEffect(() => {
+    if (authMode === 'disabled') {
+      router.replace('/');
+      return;
+    }
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     const safeNext = sanitizeRedirectPath(params.get('next'), '/');
@@ -41,7 +45,7 @@ export default function LoginPage() {
         setConfigured(isSupabaseConfiguredInBrowser());
       });
     }
-  }, []);
+  }, [authMode, router]);
 
   const finalizeAuthenticatedSession = async (
     session: Parameters<typeof syncSession>[0],

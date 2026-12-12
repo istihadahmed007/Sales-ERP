@@ -121,16 +121,17 @@ export async function apiRequest<T>(
   options: {
     method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
     body?: unknown;
-    accessToken: string;
+    accessToken?: string | null;
     companyId?: string | null;
     idempotencyKey?: string;
     fetchImpl?: typeof fetch;
   },
 ): Promise<T> {
   const fetchImpl = options.fetchImpl ?? fetch;
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${options.accessToken}`,
-  };
+  const headers: Record<string, string> = {};
+  if (options.accessToken) {
+    headers.Authorization = `Bearer ${options.accessToken}`;
+  }
   if (options.companyId) {
     headers['X-Company-Id'] = options.companyId;
   }
@@ -164,17 +165,20 @@ export async function apiRequest<T>(
 export async function apiDownloadBlob(
   path: string,
   options: {
-    accessToken: string;
+    accessToken?: string | null;
     companyId: string;
     filename: string;
   },
 ): Promise<void> {
+  const headers: Record<string, string> = {
+    'X-Company-Id': options.companyId,
+  };
+  if (options.accessToken) {
+    headers.Authorization = `Bearer ${options.accessToken}`;
+  }
   const res = await fetch(`${getApiBaseUrl()}/api/v1${path}`, {
     method: 'GET',
-    headers: {
-      Authorization: `Bearer ${options.accessToken}`,
-      'X-Company-Id': options.companyId,
-    },
+    headers,
   });
   if (!res.ok) {
     throw await parseErrorResponse(res);

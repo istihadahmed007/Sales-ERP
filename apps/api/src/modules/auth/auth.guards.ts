@@ -4,6 +4,7 @@ import {
   ExecutionContext,
   ForbiddenException,
   Injectable,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
@@ -13,6 +14,7 @@ import {
   ROLES_METADATA_KEY,
   type AuthenticatedRequest,
 } from './auth.types';
+import { DevWorkspaceService } from './dev-workspace.service';
 import { SupabaseAuthService } from './supabase-auth.service';
 
 const UUID_RE =
@@ -20,10 +22,18 @@ const UUID_RE =
 
 @Injectable()
 export class AuthGuard implements CanActivate {
-  constructor(private readonly supabaseAuth: SupabaseAuthService) {}
+  constructor(
+    private readonly supabaseAuth: SupabaseAuthService,
+    @Optional() private readonly devWorkspace?: DevWorkspaceService,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest<AuthenticatedRequest>();
+    if (this.devWorkspace?.isAuthDisabled()) {
+      req.authUser = await this.devWorkspace.resolveDevUser();
+      return true;
+    }
+
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
       throw new UnauthorizedException('Authorization Bearer token is required.');
@@ -36,20 +46,29 @@ export class AuthGuard implements CanActivate {
 
 @Injectable()
 export class CompanyGuard implements CanActivate {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly devWorkspace?: DevWorkspaceService,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest<AuthenticatedRequest>();
-    const authUser = req.authUser;
-    if (!authUser) {
-      throw new UnauthorizedException('Authentication required.');
-    }
-
     const headerCompanyId = req.headers['x-company-id'];
     const requestedCompanyId =
       typeof headerCompanyId === 'string' && headerCompanyId.trim().length > 0
         ? headerCompanyId.trim()
         : undefined;
+
+    if (this.devWorkspace?.isAuthDisabled()) {
+      req.companyContext =
+        await this.devWorkspace.resolveCompanyContext(requestedCompanyId);
+      return true;
+    }
+
+    const authUser = req.authUser;
+    if (!authUser) {
+      throw new UnauthorizedException('Authentication required.');
+    }
 
     if (requestedCompanyId && !UUID_RE.test(requestedCompanyId)) {
       throw new BadRequestException(

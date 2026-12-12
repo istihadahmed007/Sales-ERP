@@ -26,8 +26,21 @@ function redirectWithCookies(
 export async function updateSession(request: NextRequest) {
   let supabaseResponse = NextResponse.next({ request });
 
-  const { supabaseUrl: url, supabasePublishableKey: key } =
-    getServerPublicConfig();
+  const {
+    supabaseUrl: url,
+    supabasePublishableKey: key,
+    authMode,
+  } = getServerPublicConfig();
+
+  // Temporary development direct-access mode: allow every ERP route without
+  // login and bounce /login straight to the dashboard.
+  if (authMode === 'disabled') {
+    if (request.nextUrl.pathname === '/login') {
+      return NextResponse.redirect(new URL('/', request.url));
+    }
+    return supabaseResponse;
+  }
+
   if (!url || !key) {
     return supabaseResponse;
   }

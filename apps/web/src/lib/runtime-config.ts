@@ -1,7 +1,10 @@
+export type AuthMode = 'disabled' | 'supabase';
+
 export interface PublicRuntimeConfig {
   supabaseUrl: string;
   supabasePublishableKey: string;
   apiUrl: string;
+  authMode: AuthMode;
 }
 
 declare global {
@@ -63,6 +66,19 @@ function scanPublicSupabaseKeyFromServerEnv(): string {
   return '';
 }
 
+function resolveAuthModeValue(
+  explicitMode: string | undefined | null,
+  nodeEnv: string | undefined,
+): AuthMode {
+  const mode = clean(explicitMode).toLowerCase();
+  if (mode === 'disabled') return 'disabled';
+  if (mode === 'supabase') return 'supabase';
+  // Default to direct-access development mode in local dev; keep strict
+  // `supabase` default in production and automated tests unless explicitly set.
+  if (nodeEnv === 'development') return 'disabled';
+  return 'supabase';
+}
+
 /**
  * Reads ONLY strictly public, browser-safe configuration at server runtime.
  * Uses a helper with dynamic key lookup on `globalThis.process.env` so Next.js/
@@ -97,10 +113,18 @@ export function getServerPublicConfig(): PublicRuntimeConfig {
         clean(process.env.NEXT_PUBLIC_API_URL)
       ).replace(/\/+$/, '');
 
+  const authMode = resolveAuthModeValue(
+    readServerEnv('NEXT_PUBLIC_AUTH_MODE') ||
+      readServerEnv('AUTH_MODE') ||
+      clean(process.env.NEXT_PUBLIC_AUTH_MODE),
+    readServerEnv('NODE_ENV') || process.env.NODE_ENV,
+  );
+
   return {
     supabaseUrl,
     supabasePublishableKey,
     apiUrl,
+    authMode,
   };
 }
 
@@ -145,11 +169,23 @@ export function getBrowserPublicConfig(): PublicRuntimeConfig {
       : clean(process.env.NEXT_PUBLIC_API_URL)
   ).replace(/\/+$/, '');
 
+  const authMode = resolveAuthModeValue(
+    runtime?.authMode ??
+      clean(process.env.NEXT_PUBLIC_AUTH_MODE) ??
+      clean((process.env as Record<string, string | undefined>)['AUTH_MODE']),
+    process.env.NODE_ENV,
+  );
+
   return {
     supabaseUrl,
     supabasePublishableKey,
     apiUrl,
+    authMode,
   };
+}
+
+export function isAuthDisabledInBrowser(): boolean {
+  return getBrowserPublicConfig().authMode === 'disabled';
 }
 
 export function serializePublicConfigScript(
@@ -159,6 +195,7 @@ export function serializePublicConfigScript(
     supabaseUrl: config.supabaseUrl,
     supabasePublishableKey: config.supabasePublishableKey,
     apiUrl: config.apiUrl,
+    authMode: config.authMode,
   })
     .replace(/</g, '\\u003c')
     .replace(/>/g, '\\u003e')
@@ -200,6 +237,7 @@ export async function hydrateBrowserPublicConfig(
             clean(data.supabasePublishableKey) ||
             current.supabasePublishableKey,
           apiUrl: clean(data.apiUrl) || current.apiUrl,
+          authMode: data.authMode ?? current.authMode,
         };
       } catch {
         // Ignore network errors; caller handles missing config cleanly

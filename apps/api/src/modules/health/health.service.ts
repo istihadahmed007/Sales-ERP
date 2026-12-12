@@ -19,7 +19,12 @@ export const SYSTEM_HEALTH_QUEUE = 'system-health';
 
 export function buildRedisConnectionOptions(
   redisUrl: string,
-  options?: { enableOfflineQueue?: boolean; lazyConnect?: boolean },
+  options?: {
+    enableOfflineQueue?: boolean;
+    lazyConnect?: boolean;
+    maxRetriesPerRequest?: number | null;
+    connectTimeout?: number;
+  },
 ) {
   const parsed = new URL(redisUrl);
   const useTls = parsed.protocol === 'rediss:';
@@ -33,7 +38,11 @@ export function buildRedisConnectionOptions(
         ? Number(parsed.pathname.slice(1)) || 0
         : 0,
     ...(useTls ? { tls: {} } : {}),
-    maxRetriesPerRequest: null as null,
+    maxRetriesPerRequest:
+      options?.maxRetriesPerRequest !== undefined
+        ? options.maxRetriesPerRequest
+        : (null as null),
+    connectTimeout: options?.connectTimeout ?? 3000,
     lazyConnect: options?.lazyConnect ?? true,
     enableOfflineQueue: options?.enableOfflineQueue ?? true,
   };
@@ -62,6 +71,8 @@ export class HealthService implements OnModuleInit, OnModuleDestroy {
     const pingOpts = buildRedisConnectionOptions(redisUrl, {
       lazyConnect: true,
       enableOfflineQueue: false,
+      maxRetriesPerRequest: 1,
+      connectTimeout: 2000,
     });
     this.redisClient = new Redis(pingOpts);
     this.redisClient.on('error', (err) => {
@@ -70,7 +81,9 @@ export class HealthService implements OnModuleInit, OnModuleDestroy {
 
     const queueOpts = buildRedisConnectionOptions(redisUrl, {
       lazyConnect: false,
-      enableOfflineQueue: true,
+      enableOfflineQueue: false,
+      maxRetriesPerRequest: 1,
+      connectTimeout: 2000,
     });
     this.healthQueue = new Queue(SYSTEM_HEALTH_QUEUE, {
       connection: queueOpts,
@@ -181,22 +194,38 @@ export class HealthService implements OnModuleInit, OnModuleDestroy {
     }
 
     const requestedAt = new Date().toISOString();
-    const job = await this.healthQueue.add(
-      'worker-ping',
-      { requestedAt, requestId: requestId ?? null },
-      {
-        attempts: 3,
-        backoff: { type: 'exponential', delay: 1000 },
-        removeOnComplete: 50,
-        removeOnFail: 50,
-      },
-    );
+    try {
+      const job = await Promise.race([
+        this.healthQueue.add(
+          'worker-ping',
+          { requestedAt, requestId: requestId ?? null },
+          {
+            attempts: 3,
+            backoff: { type: 'exponential', delay: 1000 },
+            removeOnComplete: 50,
+            removeOnFail: 50,
+          },
+        ),
+        new Promise<never>((_resolve, reject) =>
+          setTimeout(() => reject(new Error('Redis queue enqueue timed out.')), 2500),
+        ),
+      ]);
 
-    return {
-      queued: true,
-      jobId: String(job.id ?? ''),
-      queue: SYSTEM_HEALTH_QUEUE,
-      requestedAt,
-    };
+      return {
+        queued: true,
+        jobId: String(job.id ?? ''),
+        queue: SYSTEM_HEALTH_QUEUE,
+        requestedAt,
+      };
+    } catch (error) {
+      throw new ServiceUnavailableException({
+        type: 'https://salesflow.erp/errors/redis-unavailable',
+        title: 'Queue Service Unavailable',
+        detail:
+          error instanceof Error
+            ? `Redis connection unavailable: ${error.message}`
+            : 'Redis connection unavailable.',
+      });
+    }
   }
 }

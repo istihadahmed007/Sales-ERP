@@ -2,6 +2,7 @@ import { Global, Module } from '@nestjs/common';
 import { AuthController } from './auth.controller';
 import { AuthGuard, CompanyGuard, RolesGuard } from './auth.guards';
 import { AuthService } from './auth.service';
+import { DevWorkspaceService } from './dev-workspace.service';
 import { SupabaseAuthService } from './supabase-auth.service';
 
 @Global()
@@ -9,6 +10,7 @@ import { SupabaseAuthService } from './supabase-auth.service';
   controllers: [AuthController],
   providers: [
     SupabaseAuthService,
+    DevWorkspaceService,
     AuthService,
     AuthGuard,
     CompanyGuard,
@@ -16,6 +18,7 @@ import { SupabaseAuthService } from './supabase-auth.service';
   ],
   exports: [
     SupabaseAuthService,
+    DevWorkspaceService,
     AuthService,
     AuthGuard,
     CompanyGuard,

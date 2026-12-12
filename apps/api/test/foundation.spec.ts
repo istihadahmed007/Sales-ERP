@@ -58,6 +58,21 @@ describe('Phase 1 Foundation — Env Validation', () => {
       API_URL: 'https://api.example.com',
     });
     expect(validProd.NODE_ENV).toBe('production');
+
+    // Temporary no-auth development mode MUST be rejected in production
+    expect(() =>
+      validateEnv({
+        NODE_ENV: 'production',
+        AUTH_MODE: 'disabled',
+        DATABASE_URL: 'postgresql://user:pass@db.example.com:5432/postgres',
+        REDIS_URL: 'rediss://default:secret@redis.example.com:6379',
+        SUPABASE_URL: 'https://demo.supabase.co',
+        SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_demo',
+        INTEGRATION_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef',
+        APP_URL: 'https://app.example.com',
+        API_URL: 'https://api.example.com',
+      }),
+    ).toThrow(/AUTH_MODE=disabled is strictly forbidden in production/i);
   });
 });
 

@@ -19,7 +19,7 @@ const TIMEZONES = [
 ];
 
 export function OnboardingView() {
-  const { bootstrap, completeOnboarding, signOut } = useErp();
+  const { authMode, bootstrap, completeOnboarding, signOut } = useErp();
 
   const [companyName, setCompanyName] = useState('');
   const [legalName, setLegalName] = useState('');
@@ -32,10 +32,18 @@ export function OnboardingView() {
     }
   });
   const [defaultTaxRate, setDefaultTaxRate] = useState('0');
-  const [email, setEmail] = useState(bootstrap?.user.email ?? '');
+  const [email, setEmail] = useState(
+    bootstrap?.user.email && !bootstrap.user.email.endsWith('.invalid')
+      ? bootstrap.user.email
+      : '',
+  );
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
-  const [fullName, setFullName] = useState(bootstrap?.user.fullName ?? '');
+  const [fullName, setFullName] = useState(
+    authMode === 'disabled' && bootstrap?.user.fullName === 'Workspace Operator'
+      ? ''
+      : (bootstrap?.user.fullName ?? ''),
+  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -77,18 +85,22 @@ export function OnboardingView() {
             <div>
               <h1 className="text-lg font-bold">Set Up Your Company Workspace</h1>
               <p className="text-xs text-[#a6a8c6]">
-                Signed in as {bootstrap?.user.email}. Zero demo data will be created.
+                {authMode === 'disabled'
+                  ? 'Initialize your real company profile in PostgreSQL. Zero demo data will be created.'
+                  : `Signed in as ${bootstrap?.user.email}. Zero demo data will be created.`}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => void signOut()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/20"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            Sign Out
-          </button>
+          {authMode !== 'disabled' && (
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-medium text-white hover:bg-white/20"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out
+            </button>
+          )}
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4 p-6">

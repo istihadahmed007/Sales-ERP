@@ -22,6 +22,8 @@ export const envSchema = z
     NODE_ENV: z
       .enum(['development', 'test', 'production'])
       .default('development'),
+    AUTH_MODE: z.enum(['supabase', 'disabled']).optional(),
+    DEV_WORKSPACE_COMPANY_ID: optionalNonEmptyString,
     API_PORT: defaultPort(4000),
     WEB_ORIGIN: z.string().trim().default('http://localhost:3000'),
     APP_URL: optionalNonEmptyString,
@@ -86,6 +88,14 @@ export const envSchema = z
       }
     }
     if (env.NODE_ENV === 'production') {
+      if (env.AUTH_MODE === 'disabled') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['AUTH_MODE'],
+          message:
+            'AUTH_MODE=disabled is strictly forbidden in production. Configure AUTH_MODE=supabase before deploying publicly.',
+        });
+      }
       const allowWithoutRedis = /^(true|1|yes)$/i.test(
         env.ALLOW_WITHOUT_REDIS ?? '',
       );

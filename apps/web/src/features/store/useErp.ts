@@ -124,6 +124,7 @@ export interface DirectOrderInput {
 }
 
 export interface ErpContextValue {
+  authMode: 'disabled' | 'supabase';
   loading: boolean;
   error: string | null;
   bootstrap: AuthSessionBootstrap | null;

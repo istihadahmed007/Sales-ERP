@@ -36,6 +36,7 @@ describe('Runtime Public Configuration (Build-Time + Server-Injected Fallback)',
       supabaseUrl: 'https://prod.supabase.co',
       supabasePublishableKey: 'anon-key-123',
       apiUrl: 'https://api.saleserp.example',
+      authMode: 'supabase',
     });
 
     const script = serializePublicConfigScript(cfg);

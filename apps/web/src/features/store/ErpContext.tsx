@@ -40,7 +40,11 @@ import {
   createClient,
   isSupabaseConfiguredInBrowser,
 } from '@/lib/supabase/client';
-import { hydrateBrowserPublicConfig } from '@/lib/runtime-config';
+import {
+  getBrowserPublicConfig,
+  hydrateBrowserPublicConfig,
+  type AuthMode,
+} from '@/lib/runtime-config';
 import { createId } from '@/utils/id';
 import { evaluateAutomationAlerts } from '../automation/automationEngine';
 import type { StockConflict } from '../orders/orderService';
@@ -120,6 +124,10 @@ const EMPTY_WORKSPACE: ErpWorkspaceSnapshot = {
 const ACTIVE_COMPANY_STORAGE_KEY = 'salesflow_active_company_id';
 
 export function ErpProvider({ children }: { children: ReactNode }) {
+  const [authMode, setAuthMode] = useState<AuthMode>(() =>
+    getBrowserPublicConfig().authMode,
+  );
+  const authModeRef = useRef<AuthMode>(authMode);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
@@ -142,6 +150,10 @@ export function ErpProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     bootstrapRef.current = bootstrap;
   }, [bootstrap]);
+
+  useEffect(() => {
+    authModeRef.current = authMode;
+  }, [authMode]);
 
   useEffect(() => {
     accessTokenRef.current = accessToken;
@@ -200,7 +212,7 @@ export function ErpProvider({ children }: { children: ReactNode }) {
       options: {
         method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
         body?: unknown;
-        accessToken: string;
+        accessToken?: string | null;
         companyId?: string | null;
         idempotencyKey?: string;
       },
@@ -208,7 +220,11 @@ export function ErpProvider({ children }: { children: ReactNode }) {
       try {
         return await apiRequest<T>(path, options);
       } catch (err) {
-        if (err instanceof ApiClientError && err.status === 401) {
+        if (
+          err instanceof ApiClientError &&
+          err.status === 401 &&
+          authModeRef.current !== 'disabled'
+        ) {
           const freshToken = await refreshAccessToken();
           if (freshToken && freshToken !== options.accessToken) {
             return await apiRequest<T>(path, {
@@ -232,7 +248,7 @@ export function ErpProvider({ children }: { children: ReactNode }) {
   );
 
   const loadSnapshot = useCallback(
-    async (token: string, companyId: string) => {
+    async (token: string | null, companyId: string) => {
       const snapshot = await authedApiRequest<ErpWorkspaceSnapshot>(
         '/workspace',
         {
@@ -256,9 +272,52 @@ export function ErpProvider({ children }: { children: ReactNode }) {
       setLoading(true);
       setError(null);
       try {
-        if (!isSupabaseConfiguredInBrowser()) {
-          await hydrateBrowserPublicConfig();
+        let currentMode = getBrowserPublicConfig().authMode;
+        if (currentMode !== 'disabled' && !isSupabaseConfiguredInBrowser()) {
+          const hydrated = await hydrateBrowserPublicConfig();
+          currentMode = hydrated.authMode;
         }
+        authModeRef.current = currentMode;
+        setAuthMode(currentMode);
+
+        // Temporary development direct-access mode (no login / no bearer token)
+        if (currentMode === 'disabled') {
+          const boot = await authedApiRequest<AuthSessionBootstrap>(
+            '/auth/bootstrap',
+            {
+              accessToken: null,
+            },
+          );
+
+          if (seq !== syncSeqRef.current) return null;
+
+          accessTokenRef.current = null;
+          setAccessToken(null);
+          bootstrapRef.current = boot;
+          setBootstrap(boot);
+          activeCompanyIdRef.current = boot.activeCompanyId;
+          setActiveCompanyId(boot.activeCompanyId);
+
+          if (boot.activeCompanyId) {
+            if (typeof window !== 'undefined') {
+              window.localStorage.setItem(
+                ACTIVE_COMPANY_STORAGE_KEY,
+                boot.activeCompanyId,
+              );
+              const legacy = inspectAndBackupLegacyLocalStorage();
+              if (legacy) setLegacyMigration(legacy);
+            }
+            await loadSnapshot(null, boot.activeCompanyId);
+          } else {
+            workspaceLoadedRef.current = false;
+            setDb(EMPTY_WORKSPACE);
+            if (typeof window !== 'undefined') {
+              window.localStorage.removeItem(ACTIVE_COMPANY_STORAGE_KEY);
+            }
+          }
+          return boot;
+        }
+
         if (!isSupabaseConfiguredInBrowser()) {
           throw new Error(
             'Supabase environment configuration is missing in the web app. Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY on the web server.',
@@ -382,7 +441,12 @@ export function ErpProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     void refreshAll();
-    if (!isSupabaseConfiguredInBrowser()) return;
+    if (
+      getBrowserPublicConfig().authMode === 'disabled' ||
+      !isSupabaseConfiguredInBrowser()
+    ) {
+      return;
+    }
     const supabase = createClient();
     const {
       data: { subscription },
@@ -426,17 +490,20 @@ export function ErpProvider({ children }: { children: ReactNode }) {
   const refreshWorkspace = useCallback(async () => {
     const token = accessTokenRef.current ?? accessToken;
     const companyId = activeCompanyIdRef.current ?? activeCompanyId;
-    if (!token || !companyId) {
+    if (!companyId || (authModeRef.current !== 'disabled' && !token)) {
       await refreshAll();
       return;
     }
-    await loadSnapshot(token, companyId);
+    await loadSnapshot(authModeRef.current === 'disabled' ? null : token, companyId);
   }, [accessToken, activeCompanyId, loadSnapshot, refreshAll]);
 
   const requireAuth = useCallback(() => {
-    const token = accessTokenRef.current ?? accessToken;
+    const token =
+      authModeRef.current === 'disabled'
+        ? null
+        : (accessTokenRef.current ?? accessToken);
     const companyId = activeCompanyIdRef.current ?? activeCompanyId;
-    if (!token || !companyId) {
+    if (!companyId || (authModeRef.current !== 'disabled' && !token)) {
       throw new Error('Active company workspace session is required.');
     }
     return { accessToken: token, companyId };
@@ -444,6 +511,16 @@ export function ErpProvider({ children }: { children: ReactNode }) {
 
   const switchCompany = useCallback(
     async (companyId: string) => {
+      if (authModeRef.current === 'disabled') {
+        const message =
+          'Company switching is disabled in temporary direct-access development mode.';
+        pushToast({
+          type: 'error',
+          title: 'Workspace switch disabled',
+          description: message,
+        });
+        throw new Error(message);
+      }
       const token = accessTokenRef.current ?? accessToken;
       if (!token) {
         throw new Error('Authentication session is required.');
@@ -507,14 +584,17 @@ export function ErpProvider({ children }: { children: ReactNode }) {
 
   const completeOnboarding: ErpContextValue['completeOnboarding'] = useCallback(
     async (input) => {
-      if (!accessToken) {
+      const token = authModeRef.current === 'disabled' ? null : accessToken;
+      if (authModeRef.current !== 'disabled' && !token) {
         throw new Error('Authentication session expired. Please sign in again.');
       }
       const boot = await apiRequest<AuthSessionBootstrap>('/auth/onboarding', {
         method: 'POST',
-        accessToken,
+        accessToken: token,
         body: input,
       });
+      bootstrapRef.current = boot;
+      activeCompanyIdRef.current = boot.activeCompanyId;
       setBootstrap(boot);
       setActiveCompanyId(boot.activeCompanyId);
       if (boot.activeCompanyId) {
@@ -526,7 +606,7 @@ export function ErpProvider({ children }: { children: ReactNode }) {
           const legacy = inspectAndBackupLegacyLocalStorage();
           if (legacy) setLegacyMigration(legacy);
         }
-        await loadSnapshot(accessToken, boot.activeCompanyId);
+        await loadSnapshot(token, boot.activeCompanyId);
       }
       pushToast({
         type: 'success',
@@ -1354,6 +1434,7 @@ export function ErpProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<ErpContextValue>(
     () => ({
+      authMode,
       loading,
       error,
       bootstrap,
@@ -1429,6 +1510,7 @@ export function ErpProvider({ children }: { children: ReactNode }) {
       addQuote,
       adjustProductStock,
       archiveLead,
+      authMode,
       automationAlerts,
       bootstrap,
       completeOnboarding,

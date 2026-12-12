@@ -20,7 +20,13 @@ export class PrismaService
 
   constructor(configService: ConfigService) {
     const dbUrl = configService.get<string>('DATABASE_URL');
-    super(dbUrl ? { datasources: { db: { url: dbUrl } } } : undefined);
+    super({
+      ...(dbUrl ? { datasources: { db: { url: dbUrl } } } : {}),
+      transactionOptions: {
+        maxWait: 10_000,
+        timeout: 15_000,
+      },
+    });
     this.configured = Boolean(dbUrl);
   }
 

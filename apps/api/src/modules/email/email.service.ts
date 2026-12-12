@@ -181,7 +181,9 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     try {
       const queueOpts = buildRedisConnectionOptions(redisUrl, {
         lazyConnect: false,
-        enableOfflineQueue: true,
+        enableOfflineQueue: false,
+        maxRetriesPerRequest: 1,
+        connectTimeout: 2000,
       });
       this.dispatchQueue = new Queue(EMAIL_DISPATCH_QUEUE, {
         connection: queueOpts,
@@ -195,6 +197,12 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       });
 
       if (enableWorkers) {
+        const workerOpts = buildRedisConnectionOptions(redisUrl, {
+          lazyConnect: false,
+          enableOfflineQueue: true,
+          maxRetriesPerRequest: null,
+          connectTimeout: 5000,
+        });
         this.dispatchWorker = new Worker<{ emailMessageId: string }>(
           EMAIL_DISPATCH_QUEUE,
           async (job: Job<{ emailMessageId: string }>) => {
@@ -206,7 +214,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
             }
           },
           {
-            connection: queueOpts,
+            connection: workerOpts,
           },
         );
         this.dispatchWorker.on('failed', (job, err) => {
@@ -729,18 +737,35 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     if (isFuture && scheduledDate) {
       if (this.dispatchQueue) {
         const delayMs = Math.max(1000, scheduledDate.getTime() - Date.now());
-        await this.dispatchQueue.add(
-          'send-email',
-          { emailMessageId: created.id },
-          {
-            jobId: `email_${created.id}`,
-            delay: delayMs,
-            attempts: created.maxRetries,
-            backoff: { type: 'exponential', delay: 15_000 },
-            removeOnComplete: 200,
-            removeOnFail: 200,
-          },
-        );
+        try {
+          await Promise.race([
+            this.dispatchQueue.add(
+              'send-email',
+              { emailMessageId: created.id },
+              {
+                jobId: `email_${created.id}`,
+                delay: delayMs,
+                attempts: created.maxRetries,
+                backoff: { type: 'exponential', delay: 15_000 },
+                removeOnComplete: 200,
+                removeOnFail: 200,
+              },
+            ),
+            new Promise<never>((_resolve, reject) =>
+              setTimeout(
+                () =>
+                  reject(
+                    new Error('Email BullMQ enqueue timed out while Redis is unavailable'),
+                  ),
+                2500,
+              ),
+            ),
+          ]);
+        } catch (err) {
+          this.logger.warn(
+            `Scheduled email ${created.id} saved to PostgreSQL; BullMQ enqueue skipped while Redis is unavailable: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
       }
       return this.mapMessage(created);
     }

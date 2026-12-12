@@ -63,6 +63,7 @@ function StatusPill({ status }: { status: IntegrationStatus }) {
 
 export function IntegrationsPanel() {
   const {
+    authMode,
     accessToken,
     activeCompanyId,
     timezone,
@@ -70,6 +71,10 @@ export function IntegrationsPanel() {
     refreshWorkspace,
     pushToast,
   } = useErp();
+
+  const canCallApi = Boolean(
+    activeCompanyId && (authMode === 'disabled' || accessToken),
+  );
 
   const [data, setData] = useState<DashboardPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -91,7 +96,7 @@ export function IntegrationsPanel() {
     db.settings.currentUserRole === 'Admin';
 
   const loadDashboard = useCallback(async () => {
-    if (!accessToken || !activeCompanyId) {
+    if (!canCallApi || !activeCompanyId) {
       setLoading(false);
       return;
     }
@@ -121,14 +126,14 @@ export function IntegrationsPanel() {
     } finally {
       setLoading(false);
     }
-  }, [accessToken, activeCompanyId]);
+  }, [accessToken, activeCompanyId, canCallApi]);
 
   useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
 
   const startGoogleOAuth = async (provider: 'GOOGLE_CONTACTS' | 'GMAIL') => {
-    if (!accessToken || !activeCompanyId) return;
+    if (!canCallApi || !activeCompanyId) return;
     setBusyKey(`start-${provider}`);
     try {
       const res = await apiRequest<{ authUrl: string }>(
@@ -151,7 +156,7 @@ export function IntegrationsPanel() {
   };
 
   const testProvider = async (provider: IntegrationProvider) => {
-    if (!accessToken || !activeCompanyId) return;
+    if (!canCallApi || !activeCompanyId) return;
     setBusyKey(`test-${provider}`);
     try {
       const res = await apiRequest<{ ok: boolean; detail: string }>(
@@ -177,7 +182,7 @@ export function IntegrationsPanel() {
   };
 
   const syncGoogleContactsNow = async () => {
-    if (!accessToken || !activeCompanyId) return;
+    if (!canCallApi || !activeCompanyId) return;
     setBusyKey('sync-contacts');
     try {
       const summary = await apiRequest<SyncLogSummary>(
@@ -208,7 +213,7 @@ export function IntegrationsPanel() {
   };
 
   const exportGoogleContactsNow = async () => {
-    if (!accessToken || !activeCompanyId) return;
+    if (!canCallApi || !activeCompanyId) return;
     setBusyKey('export-contacts');
     try {
       const res = await apiRequest<{
@@ -239,7 +244,7 @@ export function IntegrationsPanel() {
   };
 
   const sendSmtpTestEmail = async () => {
-    if (!accessToken || !activeCompanyId) return;
+    if (!canCallApi || !activeCompanyId) return;
     setBusyKey('test-email-SMTP');
     try {
       const res = await apiRequest<{ ok: boolean; toEmail: string; messageId: string }>(
@@ -270,7 +275,7 @@ export function IntegrationsPanel() {
   };
 
   const disconnectProvider = async (provider: IntegrationProvider) => {
-    if (!accessToken || !activeCompanyId) return;
+    if (!canCallApi || !activeCompanyId) return;
     const label = provider.replace('_', ' ');
     if (
       typeof window !== 'undefined' &&
@@ -303,7 +308,7 @@ export function IntegrationsPanel() {
 
   const handleSaveSmtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!accessToken || !activeCompanyId) return;
+    if (!canCallApi || !activeCompanyId) return;
     const parsedPort = Number.parseInt(smtpPort, 10);
     if (!Number.isFinite(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
       pushToast({
@@ -349,7 +354,7 @@ export function IntegrationsPanel() {
   };
 
   const pingWorkerQueue = async () => {
-    if (!accessToken || !activeCompanyId) return;
+    if (!canCallApi || !activeCompanyId) return;
     setBusyKey('ping-worker');
     try {
       const res = await apiRequest<{ jobId: string; queue: string }>(

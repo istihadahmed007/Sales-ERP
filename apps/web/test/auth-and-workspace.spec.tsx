@@ -296,4 +296,127 @@ describe('ErpProvider Auth Synchronization, Company Switch & Logout', () => {
     expect(screen.getByTestId('customer-count')).toHaveTextContent('0');
     expect(localStorage.getItem('salesflow.activeCompanyId')).toBeNull();
   });
+
+  it('opens ERP workspace directly without login or bearer token when authMode is disabled', async () => {
+    window.__SALESFLOW_PUBLIC_CONFIG__ = {
+      supabaseUrl: '',
+      supabasePublishableKey: '',
+      apiUrl: 'http://localhost:4000',
+      authMode: 'disabled',
+    };
+
+    const fetchMock = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      // Must NOT send an Authorization header when authMode === 'disabled'
+      expect(headers.Authorization).toBeUndefined();
+
+      if (url.includes('/api/v1/auth/bootstrap')) {
+        return new Response(
+          JSON.stringify({
+            user: {
+              id: '00000000-0000-4000-8000-000000000001',
+              email: 'ops@direct.test',
+              fullName: 'Direct Operator',
+            },
+            companies: [
+              {
+                companyId: 'comp-direct',
+                name: 'Direct Ops ERP',
+                roleName: 'Owner',
+                currency: 'USD',
+                timezone: 'UTC',
+              },
+            ],
+            activeCompanyId: 'comp-direct',
+            needsOnboarding: false,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      if (url.includes('/api/v1/workspace')) {
+        return new Response(
+          JSON.stringify({
+            settings: {
+              companyId: 'comp-direct',
+              companyName: 'Direct Ops ERP',
+              legalName: 'Direct Ops ERP LLC',
+              taxId: '',
+              companyAddress: '',
+              companyPhone: '',
+              companyEmail: 'ops@direct.test',
+              currency: 'USD',
+              timezone: 'UTC',
+              defaultTaxRate: 5,
+              defaultPaymentTerms: 'Net 30',
+              reps: ['Direct Operator'],
+              teamMembers: [],
+              currentUser: 'Direct Operator',
+              currentUserRole: 'Owner',
+              automation: {
+                autoSendCustomerEmailsApproved: false,
+                approvedAt: null,
+                enableNewLeadNotification: true,
+                newLeadAutoEmail: false,
+                enableOverdueFollowUpAlert: true,
+                enableStalledOpportunityAlert: true,
+                stalledOpportunityDays: 7,
+                enableRepDueTodayNotify: true,
+                followUpAutoEmail: false,
+                enableQuoteFollowUpAlert: true,
+                quoteFollowUpDays: 3,
+                quoteFollowUpAutoEmail: false,
+                enableHighDiscountManagerAlert: true,
+                quoteDiscountThresholdPercent: 15,
+                enableLowStockAlert: true,
+                enableCustomerReorderReminder: true,
+                customerReorderReminderDays: 30,
+                reorderAutoEmail: false,
+                enableInvoiceDueReminder: true,
+                invoiceDueSoonDays: 3,
+                enableOverdueInvoiceNotification: true,
+                invoiceOverdueAutoEmail: false,
+                enablePaymentConfirmation: true,
+                paymentConfirmationAutoEmail: false,
+              },
+            },
+            contacts: [],
+            leads: [],
+            followUps: [],
+            customers: [],
+            products: [],
+            stockAdjustments: [],
+            quotes: [],
+            orders: [],
+            invoices: [],
+            activities: [],
+            emailTemplates: [],
+            recentEmails: [],
+            automationLogs: [],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      return new Response(JSON.stringify({ detail: 'Not found' }), { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      render(
+        <ErpProvider>
+          <WorkspaceProbe />
+        </ErpProvider>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId('company-name')).toHaveTextContent(
+          'Direct Ops ERP',
+        );
+      });
+      expect(screen.getByTestId('company-id')).toHaveTextContent('comp-direct');
+    } finally {
+      delete window.__SALESFLOW_PUBLIC_CONFIG__;
+    }
+  });
 });

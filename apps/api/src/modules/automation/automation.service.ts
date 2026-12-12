@@ -69,7 +69,9 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     try {
       const queueOpts = buildRedisConnectionOptions(redisUrl, {
         lazyConnect: false,
-        enableOfflineQueue: true,
+        enableOfflineQueue: false,
+        maxRetriesPerRequest: 1,
+        connectTimeout: 2000,
       });
       this.queue = new Queue<AutomationQueuePayload>(AUTOMATION_QUEUE, {
         connection: queueOpts,
@@ -83,13 +85,19 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       });
 
       if (enableWorkers) {
+        const workerOpts = buildRedisConnectionOptions(redisUrl, {
+          lazyConnect: false,
+          enableOfflineQueue: true,
+          maxRetriesPerRequest: null,
+          connectTimeout: 5000,
+        });
         this.worker = new Worker<AutomationQueuePayload>(
           AUTOMATION_QUEUE,
           async (job: Job<AutomationQueuePayload>) => {
             await this.executeAutomationJob(job.data);
           },
           {
-            connection: queueOpts,
+            connection: workerOpts,
           },
         );
         this.worker.on('failed', (job, err) => {
@@ -640,13 +648,21 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
 
     if (this.queue) {
       try {
-        const bullJob = await this.queue.add(payload.ruleKey, fullPayload, {
-          jobId: `${companyId}_${payload.dedupeKey}`.replace(/[^a-zA-Z0-9_-]/g, '_'),
-          attempts: 3,
-          backoff: { type: 'exponential', delay: 5000 },
-          removeOnComplete: 200,
-          removeOnFail: 200,
-        });
+        const bullJob = await Promise.race([
+          this.queue.add(payload.ruleKey, fullPayload, {
+            jobId: `${companyId}_${payload.dedupeKey}`.replace(/[^a-zA-Z0-9_-]/g, '_'),
+            attempts: 3,
+            backoff: { type: 'exponential', delay: 5000 },
+            removeOnComplete: 200,
+            removeOnFail: 200,
+          }),
+          new Promise<never>((_resolve, reject) =>
+            setTimeout(
+              () => reject(new Error('BullMQ enqueue timed out while Redis is unavailable')),
+              2500,
+            ),
+          ),
+        ]);
         await this.prisma.automationJob.update({
           where: { id: jobRecord.id },
           data: { bullmqJobId: String(bullJob.id ?? '') },

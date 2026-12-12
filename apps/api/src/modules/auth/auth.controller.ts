@@ -16,6 +16,7 @@ import { IsEmail, IsIn, IsNumber, IsOptional, IsString, Max, Min } from 'class-v
 import { SYSTEM_ROLES } from '@salesflow/shared-types';
 import { AuthGuard, CompanyGuard, RolesGuard } from './auth.guards';
 import { AuthService } from './auth.service';
+import { DevWorkspaceService } from './dev-workspace.service';
 import {
   CurrentCompany,
   CurrentUser,
@@ -90,7 +91,10 @@ class UpdateMemberRoleDto {
 @ApiBearerAuth()
 @Controller('v1')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(
+    private readonly authService: AuthService,
+    private readonly devWorkspace: DevWorkspaceService,
+  ) {}
 
   @Get('auth/bootstrap')
   @UseGuards(AuthGuard)
@@ -98,6 +102,9 @@ export class AuthController {
     @CurrentUser() user: AuthenticatedUser,
     @Headers('x-company-id') requestedCompanyId?: string,
   ) {
+    if (this.devWorkspace.isAuthDisabled()) {
+      return this.devWorkspace.resolveBootstrap(requestedCompanyId);
+    }
     return this.authService.bootstrapSession(user, requestedCompanyId);
   }
 
@@ -107,6 +114,22 @@ export class AuthController {
     @CurrentUser() user: AuthenticatedUser,
     @Body() body: OnboardingDto,
   ) {
+    if (this.devWorkspace.isAuthDisabled()) {
+      const operatorEmail = body.email?.trim()
+        ? body.email.trim().toLowerCase()
+        : user.email;
+      const operatorName =
+        body.fullName?.trim() || body.companyName.trim() || user.fullName;
+      return this.authService.onboardCompany(
+        {
+          ...user,
+          email: operatorEmail,
+          fullName: operatorName,
+          emailVerified: true,
+        },
+        body,
+      );
+    }
     return this.authService.onboardCompany(user, body);
   }
 

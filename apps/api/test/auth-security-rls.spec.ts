@@ -18,6 +18,7 @@ import {
   RolesGuard,
 } from '../src/modules/auth/auth.guards';
 import { AuthService } from '../src/modules/auth/auth.service';
+import { DevWorkspaceService } from '../src/modules/auth/dev-workspace.service';
 import {
   ROLES_METADATA_KEY,
   type AuthenticatedRequest,
@@ -519,7 +520,39 @@ describe.skipIf(!hasDatabaseUrl)(
       };
       expect(await companyGuard.canActivate(mockExecutionContext(req))).toBe(true);
       expect(req.companyContext?.companyId).toBe(companyAId);
-    });
+
+      // Temporary development direct-access mode (AUTH_MODE=disabled, non-production):
+      // allows requests without bearer token for pinned company A, while strictly
+      // blocking arbitrary switching to company B!
+      const devCfg = {
+        get: (key: string) => {
+          if (key === 'NODE_ENV') return 'development';
+          if (key === 'AUTH_MODE') return 'disabled';
+          if (key === 'DEV_WORKSPACE_COMPANY_ID') return companyAId;
+          return undefined;
+        },
+      } as unknown as ConfigService;
+      const devWorkspace = new DevWorkspaceService(devCfg, prisma);
+      const devAuthGuard = new AuthGuard(
+        {} as unknown as SupabaseAuthService,
+        devWorkspace,
+      );
+      const devCompanyGuard = new CompanyGuard(prisma, devWorkspace);
+
+      const devReq: Partial<AuthenticatedRequest> = { headers: {} };
+      expect(await devAuthGuard.canActivate(mockExecutionContext(devReq))).toBe(true);
+      expect(
+        await devCompanyGuard.canActivate(mockExecutionContext(devReq)),
+      ).toBe(true);
+      expect(devReq.companyContext?.companyId).toBe(companyAId);
+
+      // Attempting arbitrary company switching to Company B in dev mode -> 403 Forbidden
+      await expect(
+        devCompanyGuard.canActivate(
+          mockExecutionContext({ headers: { 'x-company-id': companyBId } }),
+        ),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+    }, 30_000);
 
     it('gates pending invite auto-acceptance on emailVerified=true and blocks Admin->Owner escalation', async () => {
       // Admin cannot invite someone as Owner
@@ -556,7 +589,7 @@ describe.skipIf(!hasDatabaseUrl)(
       expect(verifiedBoot.companies).toHaveLength(1);
       expect(verifiedBoot.companies[0]?.companyId).toBe(companyAId);
       expect(verifiedBoot.companies[0]?.roleName).toBe('Sales');
-    });
+    }, 30_000);
 
     it('prevents cross-company IDOR and foreign-key injection across ERP & Email services', async () => {
       // Company A cannot overwrite Company B's email template via templateId
@@ -621,7 +654,7 @@ describe.skipIf(!hasDatabaseUrl)(
           contactId: contactBId,
         }),
       ).rejects.toBeInstanceOf(NotFoundException);
-    });
+    }, 30_000);
 
     it('verifies PostgreSQL RLS enablement, hardened anti-escalation policies, DB CHECK constraints, and live RLS role enforcement when permitted', async () => {
       // 1. Verify RLS is enabled on EVERY public application table (never disabled!)
