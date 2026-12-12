@@ -25,6 +25,8 @@ export class ApiClientError extends Error {
 }
 
 export function getApiBaseUrl(): string {
+  const runtimeCfg =
+    typeof window !== 'undefined' ? window.__SALESFLOW_PUBLIC_CONFIG__ : undefined;
   const configured =
     typeof window !== 'undefined'
       ? getBrowserPublicConfig().apiUrl
@@ -33,6 +35,10 @@ export function getApiBaseUrl(): string {
     return configured;
   }
   if (typeof window !== 'undefined') {
+    // When unified server explicitly sends apiUrl: "" via SSR config, always use same origin
+    if (runtimeCfg && runtimeCfg.apiUrl === '') {
+      return window.location.origin;
+    }
     const host = window.location.hostname;
     if (
       (host === 'localhost' || host === '127.0.0.1') &&

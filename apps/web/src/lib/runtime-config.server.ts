@@ -11,8 +11,10 @@ const ALLOWED_PUBLIC_KEYS = new Set([
   'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY',
   'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY',
   'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+  'NEXT_PUBLIC_SUPABASE_KEY',
   'SUPABASE_PUBLISHABLE_KEY',
   'SUPABASE_PUBLISHABLE_DEFAULT_KEY',
+  'SUPABASE_PUBLIC_KEY',
   'SUPABASE_ANON_KEY',
   'NEXT_PUBLIC_API_URL',
   'API_URL',
@@ -65,8 +67,14 @@ function readPublicEnvFromFiles(): Record<string, string> {
  * keys from root/app `.env` files. Never reads secret keys.
  */
 export function resolveServerPublicConfig(): PublicRuntimeConfig {
+  const isUnified =
+    globalThis.process?.env?.['SALESFLOW_UNIFIED_SERVER'] === 'true';
   const fromEnv = getServerPublicConfig();
-  if (fromEnv.supabaseUrl && fromEnv.supabasePublishableKey && fromEnv.apiUrl) {
+  if (
+    fromEnv.supabaseUrl &&
+    fromEnv.supabasePublishableKey &&
+    (isUnified || fromEnv.apiUrl)
+  ) {
     return fromEnv;
   }
 
@@ -82,15 +90,19 @@ export function resolveServerPublicConfig(): PublicRuntimeConfig {
       fromFiles.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
       fromFiles.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY ||
       fromFiles.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+      fromFiles.NEXT_PUBLIC_SUPABASE_KEY ||
       fromFiles.SUPABASE_PUBLISHABLE_KEY ||
       fromFiles.SUPABASE_PUBLISHABLE_DEFAULT_KEY ||
+      fromFiles.SUPABASE_PUBLIC_KEY ||
       fromFiles.SUPABASE_ANON_KEY ||
       '',
-    apiUrl: (
-      fromEnv.apiUrl ||
-      fromFiles.NEXT_PUBLIC_API_URL ||
-      fromFiles.API_URL ||
-      ''
-    ).replace(/\/+$/, ''),
+    apiUrl: isUnified
+      ? ''
+      : (
+          fromEnv.apiUrl ||
+          fromFiles.NEXT_PUBLIC_API_URL ||
+          fromFiles.API_URL ||
+          ''
+        ).replace(/\/+$/, ''),
   };
 }

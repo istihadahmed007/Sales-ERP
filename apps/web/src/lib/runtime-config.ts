@@ -14,34 +14,50 @@ function clean(value: string | undefined | null): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+function cleanPublicKey(value: string | undefined | null): string {
+  const trimmed = clean(value);
+  // Defense-in-depth: never expose Supabase secret keys to the browser
+  if (!trimmed || trimmed.startsWith('sb_secret_')) return '';
+  return trimmed;
+}
+
+function readServerEnv(key: string): string {
+  const env = globalThis.process?.env as Record<string, string | undefined> | undefined;
+  if (!env) return '';
+  return clean(env[key]);
+}
+
 /**
  * Reads ONLY strictly public, browser-safe configuration at server runtime.
- * Uses bracket indexing so Next.js/webpack DefinePlugin cannot statically
- * replace unset runtime env vars with empty strings during `next build`.
+ * Uses a helper with dynamic key lookup on `globalThis.process.env` so Next.js/
+ * SWC/webpack cannot fold or statically replace runtime env vars during `next build`.
  * Never reads or returns secret keys (service-role, DB URL, encryption keys, SMTP pass).
  */
 export function getServerPublicConfig(): PublicRuntimeConfig {
-  const env = process.env as Record<string, string | undefined>;
-
   const supabaseUrl =
-    clean(env['NEXT_PUBLIC_SUPABASE_URL']) ||
-    clean(env['SUPABASE_URL']) ||
+    readServerEnv('NEXT_PUBLIC_SUPABASE_URL') ||
+    readServerEnv('SUPABASE_URL') ||
     clean(process.env.NEXT_PUBLIC_SUPABASE_URL);
 
   const supabasePublishableKey =
-    clean(env['NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY']) ||
-    clean(env['NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY']) ||
-    clean(env['NEXT_PUBLIC_SUPABASE_ANON_KEY']) ||
-    clean(env['SUPABASE_PUBLISHABLE_KEY']) ||
-    clean(env['SUPABASE_PUBLISHABLE_DEFAULT_KEY']) ||
-    clean(env['SUPABASE_ANON_KEY']) ||
-    clean(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
+    cleanPublicKey(readServerEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY')) ||
+    cleanPublicKey(readServerEnv('NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY')) ||
+    cleanPublicKey(readServerEnv('NEXT_PUBLIC_SUPABASE_ANON_KEY')) ||
+    cleanPublicKey(readServerEnv('NEXT_PUBLIC_SUPABASE_KEY')) ||
+    cleanPublicKey(readServerEnv('SUPABASE_PUBLISHABLE_KEY')) ||
+    cleanPublicKey(readServerEnv('SUPABASE_PUBLISHABLE_DEFAULT_KEY')) ||
+    cleanPublicKey(readServerEnv('SUPABASE_PUBLIC_KEY')) ||
+    cleanPublicKey(readServerEnv('SUPABASE_ANON_KEY')) ||
+    cleanPublicKey(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
 
-  const apiUrl = (
-    clean(env['NEXT_PUBLIC_API_URL']) ||
-    clean(env['API_URL']) ||
-    clean(process.env.NEXT_PUBLIC_API_URL)
-  ).replace(/\/+$/, '');
+  const isUnified = readServerEnv('SALESFLOW_UNIFIED_SERVER') === 'true';
+  const apiUrl = isUnified
+    ? ''
+    : (
+        readServerEnv('NEXT_PUBLIC_API_URL') ||
+        readServerEnv('API_URL') ||
+        clean(process.env.NEXT_PUBLIC_API_URL)
+      ).replace(/\/+$/, '');
 
   return {
     supabaseUrl,
@@ -86,8 +102,9 @@ export function getBrowserPublicConfig(): PublicRuntimeConfig {
     );
 
   const apiUrl = (
-    clean(runtime?.apiUrl) ||
-    clean(process.env.NEXT_PUBLIC_API_URL)
+    runtime && typeof runtime.apiUrl === 'string'
+      ? clean(runtime.apiUrl)
+      : clean(process.env.NEXT_PUBLIC_API_URL)
   ).replace(/\/+$/, '');
 
   return {

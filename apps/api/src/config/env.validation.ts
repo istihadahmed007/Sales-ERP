@@ -48,6 +48,7 @@ export const envSchema = z
     ENABLE_SCHEDULER: optionalNonEmptyString,
     ENABLE_SWAGGER: optionalNonEmptyString,
     ALLOW_PRIVATE_SMTP: optionalNonEmptyString,
+    ALLOW_WITHOUT_REDIS: optionalNonEmptyString,
     LOG_LEVEL: z
       .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
       .default('info'),
@@ -87,7 +88,7 @@ export const envSchema = z
     if (env.NODE_ENV === 'production') {
       const required: Array<keyof typeof env> = [
         'DATABASE_URL',
-        'REDIS_URL',
+        ...(env.ALLOW_WITHOUT_REDIS === 'true' ? [] : (['REDIS_URL'] as const)),
         'SUPABASE_URL',
         'SUPABASE_PUBLISHABLE_KEY',
         'INTEGRATION_ENCRYPTION_KEY',
@@ -120,7 +121,34 @@ export const envSchema = z
 export type AppEnv = z.infer<typeof envSchema>;
 
 export function validateEnv(config: Record<string, unknown>): AppEnv {
-  const parsed = envSchema.safeParse(config);
+  const normalized: Record<string, unknown> = { ...config };
+  const pick = (...keys: string[]): string | undefined => {
+    for (const k of keys) {
+      const v = normalized[k];
+      if (typeof v === 'string' && v.trim().length > 0) return v.trim();
+    }
+    return undefined;
+  };
+
+  if (!pick('SUPABASE_URL')) {
+    const fallbackUrl = pick('NEXT_PUBLIC_SUPABASE_URL');
+    if (fallbackUrl) normalized.SUPABASE_URL = fallbackUrl;
+  }
+  if (!pick('SUPABASE_PUBLISHABLE_KEY')) {
+    const fallbackKey = pick(
+      'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY',
+      'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY',
+      'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+      'SUPABASE_ANON_KEY',
+    );
+    if (fallbackKey) normalized.SUPABASE_PUBLISHABLE_KEY = fallbackKey;
+  }
+  if (!pick('API_URL')) {
+    const fallbackApi = pick('NEXT_PUBLIC_API_URL', 'APP_URL');
+    if (fallbackApi) normalized.API_URL = fallbackApi;
+  }
+
+  const parsed = envSchema.safeParse(normalized);
   if (!parsed.success) {
     const details = parsed.error.issues
       .map((i) => `${i.path.join('.') || 'env'}: ${i.message}`)
