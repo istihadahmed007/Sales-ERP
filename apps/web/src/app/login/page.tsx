@@ -9,6 +9,7 @@ import {
   createClient,
   isSupabaseConfiguredInBrowser,
 } from '@/lib/supabase/client';
+import { hydrateBrowserPublicConfig } from '@/lib/runtime-config';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -22,7 +23,9 @@ export default function LoginPage() {
   const [info, setInfo] = useState<string | null>(null);
   const [nextPath, setNextPath] = useState('/');
 
-  const configured = isSupabaseConfiguredInBrowser();
+  const [configured, setConfigured] = useState(() =>
+    isSupabaseConfiguredInBrowser(),
+  );
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -32,6 +35,11 @@ export default function LoginPage() {
     const callbackErr = params.get('error');
     if (callbackErr) {
       setError(callbackErr);
+    }
+    if (!isSupabaseConfiguredInBrowser()) {
+      void hydrateBrowserPublicConfig().then(() => {
+        setConfigured(isSupabaseConfiguredInBrowser());
+      });
     }
   }, []);
 

@@ -40,6 +40,7 @@ import {
   createClient,
   isSupabaseConfiguredInBrowser,
 } from '@/lib/supabase/client';
+import { hydrateBrowserPublicConfig } from '@/lib/runtime-config';
 import { createId } from '@/utils/id';
 import { evaluateAutomationAlerts } from '../automation/automationEngine';
 import type { StockConflict } from '../orders/orderService';
@@ -256,8 +257,11 @@ export function ErpProvider({ children }: { children: ReactNode }) {
       setError(null);
       try {
         if (!isSupabaseConfiguredInBrowser()) {
+          await hydrateBrowserPublicConfig();
+        }
+        if (!isSupabaseConfiguredInBrowser()) {
           throw new Error(
-            'Supabase environment configuration is missing in the web app.',
+            'Supabase environment configuration is missing in the web app. Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY on the web server.',
           );
         }
 

@@ -10,6 +10,7 @@ import {
   createClient,
   isSupabaseConfiguredInBrowser,
 } from '@/lib/supabase/client';
+import { hydrateBrowserPublicConfig } from '@/lib/runtime-config';
 
 export default function ResetPasswordPage() {
   const router = useRouter();
@@ -22,40 +23,44 @@ export default function ResetPasswordPage() {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
 
-  const configured = isSupabaseConfiguredInBrowser();
-
   useEffect(() => {
-    if (!configured) {
-      setReady(true);
-      setHasSession(false);
-      return;
-    }
-    const supabase = createClient();
     let active = true;
+    let unsubscribe: (() => void) | null = null;
 
-    void supabase.auth
-      .getSession()
-      .then(({ data }: { data: { session: Session | null } }) => {
-        if (!active) return;
-        setHasSession(Boolean(data.session?.access_token));
+    void (async () => {
+      if (!isSupabaseConfiguredInBrowser()) {
+        await hydrateBrowserPublicConfig();
+      }
+      if (!active) return;
+      if (!isSupabaseConfiguredInBrowser()) {
         setReady(true);
-      });
+        setHasSession(false);
+        return;
+      }
 
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange(
-      (_event: AuthChangeEvent, session: Session | null) => {
-        if (!active) return;
-        setHasSession(Boolean(session?.access_token));
-        setReady(true);
-      },
-    );
+      const supabase = createClient();
+      const { data } = await supabase.auth.getSession();
+      if (!active) return;
+      setHasSession(Boolean(data.session?.access_token));
+      setReady(true);
+
+      const {
+        data: { subscription },
+      } = supabase.auth.onAuthStateChange(
+        (_event: AuthChangeEvent, session: Session | null) => {
+          if (!active) return;
+          setHasSession(Boolean(session?.access_token));
+          setReady(true);
+        },
+      );
+      unsubscribe = () => subscription.unsubscribe();
+    })();
 
     return () => {
       active = false;
-      subscription.unsubscribe();
+      unsubscribe?.();
     };
-  }, [configured]);
+  }, []);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -69,7 +74,7 @@ export default function ResetPasswordPage() {
       setError('Passwords do not match.');
       return;
     }
-    if (!configured) {
+    if (!isSupabaseConfiguredInBrowser()) {
       setError('Supabase is not configured in the environment.');
       return;
     }

@@ -1,0 +1,150 @@
+export interface PublicRuntimeConfig {
+  supabaseUrl: string;
+  supabasePublishableKey: string;
+  apiUrl: string;
+}
+
+declare global {
+  interface Window {
+    __SALESFLOW_PUBLIC_CONFIG__?: Partial<PublicRuntimeConfig>;
+  }
+}
+
+function clean(value: string | undefined | null): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * Reads ONLY strictly public, browser-safe configuration at server runtime.
+ * Uses bracket indexing so Next.js/webpack DefinePlugin cannot statically
+ * replace unset runtime env vars with empty strings during `next build`.
+ * Never reads or returns secret keys (service-role, DB URL, encryption keys, SMTP pass).
+ */
+export function getServerPublicConfig(): PublicRuntimeConfig {
+  const env = process.env as Record<string, string | undefined>;
+
+  const supabaseUrl =
+    clean(env['NEXT_PUBLIC_SUPABASE_URL']) ||
+    clean(env['SUPABASE_URL']) ||
+    clean(process.env.NEXT_PUBLIC_SUPABASE_URL);
+
+  const supabasePublishableKey =
+    clean(env['NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY']) ||
+    clean(env['NEXT_PUBLIC_SUPABASE_ANON_KEY']) ||
+    clean(env['SUPABASE_PUBLISHABLE_KEY']) ||
+    clean(env['SUPABASE_ANON_KEY']) ||
+    clean(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
+
+  const apiUrl = (
+    clean(env['NEXT_PUBLIC_API_URL']) ||
+    clean(env['API_URL']) ||
+    clean(process.env.NEXT_PUBLIC_API_URL)
+  ).replace(/\/+$/, '');
+
+  return {
+    supabaseUrl,
+    supabasePublishableKey,
+    apiUrl,
+  };
+}
+
+/**
+ * Reads public configuration in the browser, preferring the live server-injected
+ * runtime config (`window.__SALESFLOW_PUBLIC_CONFIG__`) over build-time inlined
+ * `NEXT_PUBLIC_*` values.
+ */
+export function getBrowserPublicConfig(): PublicRuntimeConfig {
+  const runtime =
+    typeof window !== 'undefined' ? window.__SALESFLOW_PUBLIC_CONFIG__ : undefined;
+
+  const supabaseUrl =
+    clean(runtime?.supabaseUrl) ||
+    clean(process.env.NEXT_PUBLIC_SUPABASE_URL) ||
+    clean(
+      (process.env as Record<string, string | undefined>)['SUPABASE_URL'],
+    );
+
+  const supabasePublishableKey =
+    clean(runtime?.supabasePublishableKey) ||
+    clean(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY) ||
+    clean(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) ||
+    clean(
+      (process.env as Record<string, string | undefined>)[
+        'SUPABASE_PUBLISHABLE_KEY'
+      ],
+    ) ||
+    clean(
+      (process.env as Record<string, string | undefined>)['SUPABASE_ANON_KEY'],
+    );
+
+  const apiUrl = (
+    clean(runtime?.apiUrl) ||
+    clean(process.env.NEXT_PUBLIC_API_URL)
+  ).replace(/\/+$/, '');
+
+  return {
+    supabaseUrl,
+    supabasePublishableKey,
+    apiUrl,
+  };
+}
+
+export function serializePublicConfigScript(
+  config: PublicRuntimeConfig,
+): string {
+  const safeJson = JSON.stringify({
+    supabaseUrl: config.supabaseUrl,
+    supabasePublishableKey: config.supabasePublishableKey,
+    apiUrl: config.apiUrl,
+  })
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+
+  return `window.__SALESFLOW_PUBLIC_CONFIG__=${safeJson};`;
+}
+
+let hydratePromise: Promise<PublicRuntimeConfig> | null = null;
+
+/**
+ * Fallback runtime loader for client components when build-time vars and SSR
+ * script injection did not supply Supabase config (e.g., cached HTML or CDN).
+ */
+export async function hydrateBrowserPublicConfig(
+  fetchImpl: typeof fetch = fetch,
+): Promise<PublicRuntimeConfig> {
+  const current = getBrowserPublicConfig();
+  if (current.supabaseUrl && current.supabasePublishableKey) {
+    return current;
+  }
+  if (typeof window === 'undefined') {
+    return current;
+  }
+  if (!hydratePromise) {
+    hydratePromise = (async () => {
+      try {
+        const res = await fetchImpl('/api/runtime-config', {
+          method: 'GET',
+          cache: 'no-store',
+        });
+        if (!res.ok) return getBrowserPublicConfig();
+        const data = (await res.json()) as Partial<PublicRuntimeConfig>;
+        window.__SALESFLOW_PUBLIC_CONFIG__ = {
+          supabaseUrl: clean(data.supabaseUrl) || current.supabaseUrl,
+          supabasePublishableKey:
+            clean(data.supabasePublishableKey) ||
+            current.supabasePublishableKey,
+          apiUrl: clean(data.apiUrl) || current.apiUrl,
+        };
+      } catch {
+        // Ignore network errors; caller handles missing config cleanly
+      }
+      return getBrowserPublicConfig();
+    })().finally(() => {
+      hydratePromise = null;
+    });
+  }
+  return hydratePromise;
+}

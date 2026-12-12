@@ -2,7 +2,13 @@ import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import { AppShell } from '@/features/layout/AppShell';
 import { ErpProvider } from '@/features/store/ErpContext';
+import {
+  getServerPublicConfig,
+  serializePublicConfigScript,
+} from '@/lib/runtime-config';
 import './globals.css';
+
+export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
   title: 'SalesFlow ERP — Connected Business Operations Platform',
@@ -11,8 +17,18 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
+  const publicConfig = getServerPublicConfig();
+
   return (
     <html lang="en" suppressHydrationWarning>
+      <head>
+        <script
+          id="salesflow-public-config"
+          dangerouslySetInnerHTML={{
+            __html: serializePublicConfigScript(publicConfig),
+          }}
+        />
+      </head>
       <body className="min-h-screen antialiased">
         <ErpProvider>
           <AppShell>{children}</AppShell>

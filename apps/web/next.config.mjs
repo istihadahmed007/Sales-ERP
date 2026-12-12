@@ -3,6 +3,16 @@ import { resolve } from 'node:path';
 
 function loadRootPublicEnv() {
   const result = {};
+  const allowedKeys = new Set([
+    'NEXT_PUBLIC_API_URL',
+    'API_URL',
+    'NEXT_PUBLIC_SUPABASE_URL',
+    'SUPABASE_URL',
+    'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY',
+    'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+    'SUPABASE_PUBLISHABLE_KEY',
+    'SUPABASE_ANON_KEY',
+  ]);
   const candidates = [
     resolve(process.cwd(), '../../.env'),
     resolve(process.cwd(), '../../.env.local'),
@@ -17,7 +27,7 @@ function loadRootPublicEnv() {
       if (eq <= 0) continue;
       const key = trimmed.slice(0, eq).trim();
       const val = trimmed.slice(eq + 1).trim().replace(/^['"]|['"]$/g, '');
-      if (key.startsWith('NEXT_PUBLIC_') && val) {
+      if (allowedKeys.has(key) && val) {
         result[key] = val;
       }
     }
@@ -25,25 +35,40 @@ function loadRootPublicEnv() {
   return result;
 }
 
-const rootPublicEnv = loadRootPublicEnv();
+const rootEnv = loadRootPublicEnv();
+
+// Only populate build-time env values when genuinely present; never bake empty
+// strings or hardcoded localhost URLs that would shadow runtime env vars.
+const buildEnv = {};
+const resolvedApiUrl =
+  process.env.NEXT_PUBLIC_API_URL || rootEnv.NEXT_PUBLIC_API_URL || '';
+const resolvedSupabaseUrl =
+  process.env.NEXT_PUBLIC_SUPABASE_URL ||
+  process.env.SUPABASE_URL ||
+  rootEnv.NEXT_PUBLIC_SUPABASE_URL ||
+  rootEnv.SUPABASE_URL ||
+  '';
+const resolvedSupabaseKey =
+  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+  process.env.SUPABASE_PUBLISHABLE_KEY ||
+  process.env.SUPABASE_ANON_KEY ||
+  rootEnv.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+  rootEnv.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+  rootEnv.SUPABASE_PUBLISHABLE_KEY ||
+  rootEnv.SUPABASE_ANON_KEY ||
+  '';
+
+if (resolvedApiUrl) buildEnv.NEXT_PUBLIC_API_URL = resolvedApiUrl;
+if (resolvedSupabaseUrl) buildEnv.NEXT_PUBLIC_SUPABASE_URL = resolvedSupabaseUrl;
+if (resolvedSupabaseKey) {
+  buildEnv.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = resolvedSupabaseKey;
+}
 
 const nextConfig = {
   ...(process.env.NEXT_STANDALONE === '1' ? { output: 'standalone' } : {}),
   transpilePackages: ['@salesflow/shared-types'],
-  env: {
-    NEXT_PUBLIC_API_URL:
-      process.env.NEXT_PUBLIC_API_URL ||
-      rootPublicEnv.NEXT_PUBLIC_API_URL ||
-      'http://localhost:4000',
-    NEXT_PUBLIC_SUPABASE_URL:
-      process.env.NEXT_PUBLIC_SUPABASE_URL ||
-      rootPublicEnv.NEXT_PUBLIC_SUPABASE_URL ||
-      '',
-    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:
-      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-      rootPublicEnv.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-      '',
-  },
+  ...(Object.keys(buildEnv).length > 0 ? { env: buildEnv } : {}),
 };
 
 export default nextConfig;

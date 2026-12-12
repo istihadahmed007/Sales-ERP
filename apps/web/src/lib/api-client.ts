@@ -3,6 +3,10 @@ import type {
   ProblemDetails,
   WorkerPingResponse,
 } from '@salesflow/shared-types';
+import {
+  getBrowserPublicConfig,
+  getServerPublicConfig,
+} from './runtime-config';
 
 export class ApiClientError extends Error {
   readonly status: number;
@@ -21,7 +25,10 @@ export class ApiClientError extends Error {
 }
 
 export function getApiBaseUrl(): string {
-  const configured = process.env.NEXT_PUBLIC_API_URL?.replace(/\/+$/, '');
+  const configured =
+    typeof window !== 'undefined'
+      ? getBrowserPublicConfig().apiUrl
+      : getServerPublicConfig().apiUrl;
   if (configured) {
     return configured;
   }
