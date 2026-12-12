@@ -2,10 +2,8 @@ import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import { AppShell } from '@/features/layout/AppShell';
 import { ErpProvider } from '@/features/store/ErpContext';
-import {
-  getServerPublicConfig,
-  serializePublicConfigScript,
-} from '@/lib/runtime-config';
+import { serializePublicConfigScript } from '@/lib/runtime-config';
+import { resolveServerPublicConfig } from '@/lib/runtime-config.server';
 import './globals.css';
 
 export const dynamic = 'force-dynamic';
@@ -17,7 +15,7 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
-  const publicConfig = getServerPublicConfig();
+  const publicConfig = resolveServerPublicConfig();
 
   return (
     <html lang="en" suppressHydrationWarning>

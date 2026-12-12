@@ -1,10 +1,10 @@
 import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
-import { getServerPublicConfig } from '@/lib/runtime-config';
+import { resolveServerPublicConfig } from '@/lib/runtime-config.server';
 
 export async function createClient() {
   const { supabaseUrl: url, supabasePublishableKey: key } =
-    getServerPublicConfig();
+    resolveServerPublicConfig();
   if (!url || !key) {
     throw new Error(
       'Supabase environment variables are not configured on the web server.',
