@@ -52,6 +52,7 @@ function collectApiRuntimeTraceGlobs() {
     '../../apps/api/dist/**/*',
     '../../apps/api/package.json',
     '../../node_modules/.prisma/**/*',
+    '../../node_modules/@salesflow/shared-types/**/*',
     '../../packages/shared-types/dist/**/*',
     '../../packages/shared-types/package.json',
   ]);

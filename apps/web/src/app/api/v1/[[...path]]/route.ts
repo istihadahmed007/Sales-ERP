@@ -39,12 +39,45 @@ function loadNodeModuleDynamic(modulePath: string): unknown {
     process as unknown as {
       getBuiltinModule?: (id: string) => {
         createRequire: (filename: string) => (id: string) => unknown;
+        _resolveFilename?: (
+          request: string,
+          parent: unknown,
+          isMain: boolean,
+          options: unknown,
+        ) => string;
       };
     }
   ).getBuiltinModule?.('node:module');
 
+  // Ensure workspace package `@salesflow/shared-types` resolves cleanly even if
+  // a deployment packager strips workspace symlinks from `node_modules/@salesflow/`.
+  const repoRoot = path.resolve(path.dirname(modulePath), '../../..');
+  const sharedTypesEntry = path.join(
+    repoRoot,
+    'packages/shared-types/dist/index.js',
+  );
+  if (
+    builtinModule?._resolveFilename &&
+    existsSync(sharedTypesEntry) &&
+    !(globalThis as Record<string, unknown>).__salesflowSharedTypesPatched
+  ) {
+    const origResolve = builtinModule._resolveFilename.bind(builtinModule);
+    builtinModule._resolveFilename = function (
+      request: string,
+      parent: unknown,
+      isMain: boolean,
+      options: unknown,
+    ) {
+      if (request === '@salesflow/shared-types') {
+        return sharedTypesEntry;
+      }
+      return origResolve(request, parent, isMain, options);
+    };
+    (globalThis as Record<string, unknown>).__salesflowSharedTypesPatched = true;
+  }
+
   if (builtinModule?.createRequire) {
-    const rootPkg = path.resolve(path.dirname(modulePath), '../../../package.json');
+    const rootPkg = path.resolve(repoRoot, 'package.json');
     const req = builtinModule.createRequire(
       existsSync(rootPkg) ? rootPkg : modulePath,
     );
