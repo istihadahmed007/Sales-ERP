@@ -1,5 +1,6 @@
 import type { EmailOtpType } from '@supabase/supabase-js';
 import { NextResponse, type NextRequest } from 'next/server';
+import { getServerPublicConfig } from '@/lib/runtime-config';
 import { sanitizeRedirectPath } from '@/lib/supabase/auth-redirect';
 import { createClient } from '@/lib/supabase/server';
 
@@ -20,6 +21,9 @@ function buildLoginErrorUrl(origin: string, message: string): URL {
 
 export async function GET(request: NextRequest) {
   const { searchParams, origin } = new URL(request.url);
+  if (getServerPublicConfig().authMode === 'disabled') {
+    return NextResponse.redirect(new URL('/', origin));
+  }
   const oauthError =
     searchParams.get('error_description') || searchParams.get('error');
   if (oauthError) {

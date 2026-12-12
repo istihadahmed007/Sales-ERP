@@ -32,10 +32,11 @@ export async function updateSession(request: NextRequest) {
     authMode,
   } = getServerPublicConfig();
 
-  // Temporary development direct-access mode: allow every ERP route without
-  // login and bounce /login straight to the dashboard.
+  // Direct ERP access mode: allow every ERP route without a login gateway and
+  // redirect /login or /auth/* straight into the dashboard.
   if (authMode === 'disabled') {
-    if (request.nextUrl.pathname === '/login') {
+    const p = request.nextUrl.pathname;
+    if (p === '/login' || p.startsWith('/login/') || p === '/auth' || p.startsWith('/auth/')) {
       return NextResponse.redirect(new URL('/', request.url));
     }
     return supabaseResponse;

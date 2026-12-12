@@ -73,10 +73,10 @@ function resolveAuthModeValue(
   const mode = clean(explicitMode).toLowerCase();
   if (mode === 'disabled') return 'disabled';
   if (mode === 'supabase') return 'supabase';
-  // Default to direct-access development mode in local dev; keep strict
-  // `supabase` default in production and automated tests unless explicitly set.
-  if (nodeEnv === 'development') return 'disabled';
-  return 'supabase';
+  // Direct ERP access without login gateway by default in development & production;
+  // keep strict `supabase` default in automated test runs unless explicitly disabled.
+  if (nodeEnv === 'test') return 'supabase';
+  return 'disabled';
 }
 
 /**

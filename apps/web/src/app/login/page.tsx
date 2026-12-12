@@ -160,6 +160,16 @@ export default function LoginPage() {
     }
   };
 
+  if (authMode === 'disabled') {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#eceef9] p-4">
+        <div className="rounded-2xl border border-[#e6e5f5] bg-white px-6 py-4 text-sm font-medium text-navy-900 shadow-sm">
+          Entering SalesFlow ERP...
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#eceef9] p-4">
       <div className="w-full max-w-md overflow-hidden rounded-[24px] border border-[#e6e5f5] bg-white shadow-xl">

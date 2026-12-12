@@ -6,10 +6,10 @@ This guide covers deploying **SalesFlow ERP** (Next.js 16 frontend, NestJS API, 
 
 ## 1. Prerequisites & Required External Credentials
 
-The application never uses mock integrations or hardcoded secrets. In `NODE_ENV=production`, the API fails fast on boot if any required variable is missing or if `AUTH_MODE=disabled` is set.
+The application never uses mock integrations or hardcoded secrets. In `NODE_ENV=production`, the API fails fast on boot if any required database or encryption variable is missing.
 
-> **Security Warning — Temporary Direct-Access Mode (`AUTH_MODE=disabled`)**
-> Local development supports `AUTH_MODE=disabled` + `NEXT_PUBLIC_AUTH_MODE=disabled` so you can access the ERP dashboard directly without signing in while developing. **Never expose an `AUTH_MODE=disabled` instance to the public internet.** In `NODE_ENV=production`, `validateEnv` strictly rejects `AUTH_MODE=disabled` and enforces `AUTH_MODE=supabase`. To re-enable full Supabase login later, simply set `AUTH_MODE=supabase` and `NEXT_PUBLIC_AUTH_MODE=supabase`.
+> **Direct Workspace Access (`AUTH_MODE=disabled`, Default)**
+> By default, SalesFlow ERP opens directly into the ERP workspace without a sign-in gateway (including in production). To enable full Supabase login/OAuth authentication, set `AUTH_MODE=supabase` and `NEXT_PUBLIC_AUTH_MODE=supabase` along with `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`.
 
 ### Required Backend & Frontend Environment Variables
 1. **Supabase Project** (PostgreSQL + Auth):

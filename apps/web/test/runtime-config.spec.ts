@@ -91,4 +91,15 @@ describe('Runtime Public Configuration (Build-Time + Server-Injected Fallback)',
     expect(hydrated.supabaseUrl).toBe('https://hydrated.supabase.co');
     expect(isSupabaseConfiguredInBrowser()).toBe(true);
   });
+
+  it('defaults to direct ERP access (authMode=disabled) in production unless AUTH_MODE=supabase is explicitly set', () => {
+    delete process.env.AUTH_MODE;
+    delete process.env.NEXT_PUBLIC_AUTH_MODE;
+    (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+
+    expect(getServerPublicConfig().authMode).toBe('disabled');
+
+    process.env.AUTH_MODE = 'supabase';
+    expect(getServerPublicConfig().authMode).toBe('supabase');
+  });
 });

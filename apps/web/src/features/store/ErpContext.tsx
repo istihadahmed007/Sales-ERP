@@ -513,7 +513,7 @@ export function ErpProvider({ children }: { children: ReactNode }) {
     async (companyId: string) => {
       if (authModeRef.current === 'disabled') {
         const message =
-          'Company switching is disabled in temporary direct-access development mode.';
+          'Company switching is disabled in direct workspace mode.';
         pushToast({
           type: 'error',
           title: 'Workspace switch disabled',

@@ -25,12 +25,12 @@ const DEFAULT_DEV_OPERATOR_EMAIL = 'workspace-operator@local.invalid';
 const DEFAULT_DEV_OPERATOR_NAME = 'Workspace Operator';
 
 /**
- * Temporary Development Access Mode (`AUTH_MODE=disabled`).
+ * Direct Workspace Access Mode (`AUTH_MODE=disabled`, default outside `test`).
  *
- * Strictly isolated from production (`NODE_ENV=production` always enforces
- * `AUTH_MODE=supabase`). Keeps every database relation, company scope, audit log,
- * and RBAC guard intact so full Supabase authentication can be re-enabled later
- * simply by setting `AUTH_MODE=supabase`.
+ * Allows entering the ERP workspace directly without a login or sign-in gateway
+ * while keeping every database relation, company scope, audit log, and RBAC
+ * guard intact. Full Supabase authentication can be re-enabled anytime by
+ * explicitly setting `AUTH_MODE=supabase`.
  */
 @Injectable()
 export class DevWorkspaceService implements OnModuleInit {
@@ -43,10 +43,9 @@ export class DevWorkspaceService implements OnModuleInit {
 
   onModuleInit(): void {
     if (this.isAuthDisabled()) {
-      this.logger.warn(
-        'TEMPORARY DEVELOPMENT ACCESS MODE ACTIVE (AUTH_MODE=disabled). ' +
-          'Authentication is bypassed for local development only. ' +
-          'Do NOT expose this instance publicly; set AUTH_MODE=supabase before production deployment.',
+      this.logger.log(
+        'Direct ERP Workspace Access Mode active (AUTH_MODE=disabled). ' +
+          'Authentication gateway is bypassed; set AUTH_MODE=supabase to re-enable login.',
       );
     }
   }
@@ -56,9 +55,6 @@ export class DevWorkspaceService implements OnModuleInit {
       this.configService.get<string>('NODE_ENV') ??
       process.env.NODE_ENV ??
       'development';
-    if (nodeEnv === 'production') {
-      return false;
-    }
     const configured = (
       this.configService.get<string>('AUTH_MODE') ??
       process.env.AUTH_MODE ??
@@ -70,9 +66,9 @@ export class DevWorkspaceService implements OnModuleInit {
     if (configured === 'disabled') return true;
     if (configured === 'supabase') return false;
 
-    // Default to direct development workspace in local `development` mode,
-    // and strict `supabase` mode in automated `test` runs unless opted in.
-    return nodeEnv === 'development';
+    // Enter ERP directly without login in development and production by default;
+    // keep strict `supabase` auth in automated test runs unless explicitly opted in.
+    return nodeEnv !== 'test';
   }
 
   private getPinnedCompanyId(): string | undefined {
@@ -95,6 +91,16 @@ export class DevWorkspaceService implements OnModuleInit {
     if (pinnedId) {
       return this.prisma.company.findUnique({ where: { id: pinnedId } });
     }
+    const withActiveMembership = await this.prisma.company.findFirst({
+      where: {
+        memberships: {
+          some: { status: 'ACTIVE' },
+        },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (withActiveMembership) return withActiveMembership;
+
     return this.prisma.company.findFirst({
       orderBy: { createdAt: 'asc' },
     });
@@ -196,13 +202,25 @@ export class DevWorkspaceService implements OnModuleInit {
     }
 
     const membership = await this.findPrimaryMembership(company.id);
-    const operator = membership?.user
-      ? {
-          id: membership.user.id,
-          email: membership.user.email,
-          fullName: membership.user.fullName,
-        }
-      : await this.resolveDevUser();
+    if (!membership) {
+      const operator = await this.resolveDevUser();
+      return {
+        user: {
+          id: operator.id,
+          email: operator.email,
+          fullName: operator.fullName,
+        },
+        activeCompanyId: null,
+        companies: [],
+        needsOnboarding: true,
+      };
+    }
+
+    const operator = {
+      id: membership.user.id,
+      email: membership.user.email,
+      fullName: membership.user.fullName,
+    };
 
     return {
       user: {
@@ -215,7 +233,7 @@ export class DevWorkspaceService implements OnModuleInit {
         {
           companyId: company.id,
           name: company.name,
-          roleName: (membership?.role?.name ?? 'Owner') as SystemRoleName,
+          roleName: (membership.role?.name ?? 'Owner') as SystemRoleName,
           currency: company.baseCurrency,
           timezone: company.timezone,
         },

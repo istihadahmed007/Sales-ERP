@@ -521,18 +521,27 @@ describe.skipIf(!hasDatabaseUrl)(
       expect(await companyGuard.canActivate(mockExecutionContext(req))).toBe(true);
       expect(req.companyContext?.companyId).toBe(companyAId);
 
-      // Temporary development direct-access mode (AUTH_MODE=disabled, non-production):
+      // Direct workspace access mode (default in development & production):
       // allows requests without bearer token for pinned company A, while strictly
       // blocking arbitrary switching to company B!
       const devCfg = {
         get: (key: string) => {
-          if (key === 'NODE_ENV') return 'development';
-          if (key === 'AUTH_MODE') return 'disabled';
+          if (key === 'NODE_ENV') return 'production';
           if (key === 'DEV_WORKSPACE_COMPANY_ID') return companyAId;
           return undefined;
         },
       } as unknown as ConfigService;
       const devWorkspace = new DevWorkspaceService(devCfg, prisma);
+      expect(devWorkspace.isAuthDisabled()).toBe(true);
+
+      const supabaseProdCfg = {
+        get: (key: string) => {
+          if (key === 'NODE_ENV') return 'production';
+          if (key === 'AUTH_MODE') return 'supabase';
+          return undefined;
+        },
+      } as unknown as ConfigService;
+      expect(new DevWorkspaceService(supabaseProdCfg, prisma).isAuthDisabled()).toBe(false);
       const devAuthGuard = new AuthGuard(
         {} as unknown as SupabaseAuthService,
         devWorkspace,

@@ -14,7 +14,7 @@ import { hydrateBrowserPublicConfig } from '@/lib/runtime-config';
 
 export default function ResetPasswordPage() {
   const router = useRouter();
-  const { syncSession } = useErp();
+  const { authMode, syncSession } = useErp();
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [ready, setReady] = useState(false);
@@ -24,6 +24,10 @@ export default function ResetPasswordPage() {
   const [success, setSuccess] = useState(false);
 
   useEffect(() => {
+    if (authMode === 'disabled') {
+      router.replace('/');
+      return;
+    }
     let active = true;
     let unsubscribe: (() => void) | null = null;
 
@@ -60,7 +64,7 @@ export default function ResetPasswordPage() {
       active = false;
       unsubscribe?.();
     };
-  }, []);
+  }, [authMode, router]);
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -106,6 +110,16 @@ export default function ResetPasswordPage() {
       setBusy(false);
     }
   };
+
+  if (authMode === 'disabled') {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#eceef9] p-4">
+        <div className="rounded-2xl border border-[#e6e5f5] bg-white px-6 py-4 text-sm font-medium text-navy-900 shadow-sm">
+          Entering SalesFlow ERP...
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#eceef9] p-4">

@@ -530,7 +530,12 @@ export function AppShell({ children }: { children: ReactNode }) {
                   {db.settings.companyName}
                 </p>
                 <p className="text-[11px] text-[#64657e]">
-                  {bootstrap?.user.email}
+                  {bootstrap?.user.email &&
+                  !bootstrap.user.email.endsWith('.invalid')
+                    ? bootstrap.user.email
+                    : db.settings.companyEmail ||
+                      bootstrap?.user.fullName ||
+                      'SalesFlow Workspace'}
                 </p>
               </div>
             </div>
@@ -595,15 +600,6 @@ export function AppShell({ children }: { children: ReactNode }) {
 
             {/* Right: Workspace Status, Company Switcher, Notifications, Settings, Quick Action */}
             <div className="order-2 flex shrink-0 items-center gap-2 md:order-3">
-              {authMode === 'disabled' && (
-                <span
-                  title="Temporary local development mode with authentication disabled. Enable AUTH_MODE=supabase before public deployment."
-                  className="hidden rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 md:inline-flex"
-                >
-                  Dev Direct Access
-                </span>
-              )}
-
               {authMode !== 'disabled' &&
                 bootstrap &&
                 bootstrap.companies.length > 1 && (
