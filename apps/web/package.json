@@ -10,6 +10,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@salesflow/api": "*",
     "@salesflow/shared-types": "*",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.120.0",

@@ -2,6 +2,7 @@
   "name": "@salesflow/api",
   "version": "0.1.0",
   "private": true,
+  "main": "dist/main.js",
   "scripts": {
     "postinstall": "node scripts/run-prisma.mjs generate",
     "prebuild": "node scripts/run-prisma.mjs generate",

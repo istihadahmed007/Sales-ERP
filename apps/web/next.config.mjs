@@ -38,11 +38,79 @@ function hydrateRootPublicEnvIntoProcess() {
   }
 }
 
+/**
+ * Collects the exact production transitive runtime dependency folders required
+ * by `@salesflow/api` so Next.js standalone builds (used by Hostinger hbuilds
+ * and Docker) include NestJS, reflect-metadata, Prisma, PDFKit, etc. without
+ * bundling NestJS through webpack or pulling in devDependencies.
+ */
+function collectApiRuntimeTraceGlobs() {
+  const repoRoot = resolve(process.cwd(), '../..');
+  const apiPkgPath = resolve(repoRoot, 'apps/api/package.json');
+  const rootNodeModules = resolve(repoRoot, 'node_modules');
+  const globs = new Set([
+    '../../apps/api/dist/**/*',
+    '../../apps/api/package.json',
+    '../../node_modules/.prisma/**/*',
+    '../../packages/shared-types/dist/**/*',
+    '../../packages/shared-types/package.json',
+  ]);
+
+  if (!existsSync(apiPkgPath) || !existsSync(rootNodeModules)) {
+    return Array.from(globs);
+  }
+
+  const visited = new Set();
+  const queue = [];
+
+  try {
+    const apiPkg = JSON.parse(readFileSync(apiPkgPath, 'utf8'));
+    for (const dep of Object.keys(apiPkg.dependencies ?? {})) {
+      if (!dep.startsWith('@salesflow/')) queue.push(dep);
+    }
+  } catch {
+    return Array.from(globs);
+  }
+
+  while (queue.length > 0) {
+    const pkgName = queue.shift();
+    if (!pkgName || visited.has(pkgName)) continue;
+    visited.add(pkgName);
+
+    const pkgDir = resolve(rootNodeModules, pkgName);
+    const pkgJsonPath = resolve(pkgDir, 'package.json');
+    if (!existsSync(pkgJsonPath)) continue;
+
+    globs.add(`../../node_modules/${pkgName}/**/*`);
+
+    try {
+      const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8'));
+      for (const dep of Object.keys({
+        ...(pkg.dependencies ?? {}),
+        ...(pkg.optionalDependencies ?? {}),
+      })) {
+        if (!visited.has(dep)) queue.push(dep);
+      }
+    } catch {
+      // ignore malformed package.json
+    }
+  }
+
+  return Array.from(globs);
+}
+
 hydrateRootPublicEnvIntoProcess();
+
+const apiTraceGlobs = collectApiRuntimeTraceGlobs();
 
 const nextConfig = {
   ...(process.env.NEXT_STANDALONE === '1' ? { output: 'standalone' } : {}),
   transpilePackages: ['@salesflow/shared-types'],
+  outputFileTracingRoot: resolve(process.cwd(), '../..'),
+  outputFileTracingIncludes: {
+    '/api/v1': apiTraceGlobs,
+    '/api/v1/**': apiTraceGlobs,
+  },
 };
 
 export default nextConfig;
