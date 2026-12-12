@@ -89,12 +89,12 @@ export const envSchema = z
     }
     if (env.NODE_ENV === 'production') {
       const authMode = env.AUTH_MODE ?? 'disabled';
-      const allowWithoutRedis = /^(true|1|yes)$/i.test(
+      const requireRedis = /^(false|0|no)$/i.test(
         env.ALLOW_WITHOUT_REDIS ?? '',
       );
       const required: Array<keyof typeof env> = [
         'DATABASE_URL',
-        ...(allowWithoutRedis ? [] : (['REDIS_URL'] as const)),
+        ...(requireRedis ? (['REDIS_URL'] as const) : []),
         ...(authMode === 'supabase'
           ? (['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY'] as const)
           : []),

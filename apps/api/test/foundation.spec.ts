@@ -60,18 +60,18 @@ describe('Phase 1 Foundation — Env Validation', () => {
     expect(validProd.NODE_ENV).toBe('production');
 
     // Direct workspace access (AUTH_MODE=disabled or default) boots cleanly in
-    // production without requiring Supabase auth keys.
+    // production without requiring Supabase auth keys or Redis.
     const validDirectProd = validateEnv({
       NODE_ENV: 'production',
       AUTH_MODE: 'disabled',
       DATABASE_URL: 'postgresql://user:pass@db.example.com:5432/postgres',
-      REDIS_URL: 'rediss://default:secret@redis.example.com:6379',
       INTEGRATION_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef',
       APP_URL: 'https://app.example.com',
       API_URL: 'https://api.example.com',
     });
     expect(validDirectProd.NODE_ENV).toBe('production');
     expect(validDirectProd.AUTH_MODE).toBe('disabled');
+    expect(validDirectProd.REDIS_URL).toBeUndefined();
 
     // Explicit AUTH_MODE=supabase in production requires Supabase URL & publishable key
     expect(() =>
