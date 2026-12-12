@@ -30,8 +30,10 @@ export function getServerPublicConfig(): PublicRuntimeConfig {
 
   const supabasePublishableKey =
     clean(env['NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY']) ||
+    clean(env['NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY']) ||
     clean(env['NEXT_PUBLIC_SUPABASE_ANON_KEY']) ||
     clean(env['SUPABASE_PUBLISHABLE_KEY']) ||
+    clean(env['SUPABASE_PUBLISHABLE_DEFAULT_KEY']) ||
     clean(env['SUPABASE_ANON_KEY']) ||
     clean(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
 
@@ -67,10 +69,16 @@ export function getBrowserPublicConfig(): PublicRuntimeConfig {
   const supabasePublishableKey =
     clean(runtime?.supabasePublishableKey) ||
     clean(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY) ||
+    clean(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_DEFAULT_KEY) ||
     clean(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) ||
     clean(
       (process.env as Record<string, string | undefined>)[
         'SUPABASE_PUBLISHABLE_KEY'
+      ],
+    ) ||
+    clean(
+      (process.env as Record<string, string | undefined>)[
+        'SUPABASE_PUBLISHABLE_DEFAULT_KEY'
       ],
     ) ||
     clean(
