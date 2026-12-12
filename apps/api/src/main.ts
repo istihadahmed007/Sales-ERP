@@ -11,7 +11,10 @@ import { ProblemDetailsFilter } from './common/filters/problem-details.filter';
 export async function createApiApp(options?: {
   autoInit?: boolean;
 }): Promise<INestApplication> {
-  const app = await NestFactory.create(AppModule, { bufferLogs: true });
+  const app = await NestFactory.create(AppModule, {
+    bufferLogs: true,
+    abortOnError: false,
+  });
   app.useLogger(app.get(Logger));
 
   const configService = app.get(ConfigService);
