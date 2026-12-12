@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -130,6 +131,40 @@ export function ErpProvider({ children }: { children: ReactNode }) {
   const [emailComposerPrefill, setEmailComposerPrefill] =
     useState<EmailComposerPrefill | null>(null);
 
+  const bootstrapRef = useRef<AuthSessionBootstrap | null>(null);
+  const accessTokenRef = useRef<string | null>(null);
+  const activeCompanyIdRef = useRef<string | null>(null);
+  const currentUserIdRef = useRef<string | null>(null);
+  const workspaceLoadedRef = useRef(false);
+  const syncSeqRef = useRef(0);
+
+  useEffect(() => {
+    bootstrapRef.current = bootstrap;
+  }, [bootstrap]);
+
+  useEffect(() => {
+    accessTokenRef.current = accessToken;
+  }, [accessToken]);
+
+  useEffect(() => {
+    activeCompanyIdRef.current = activeCompanyId;
+  }, [activeCompanyId]);
+
+  const clearSessionState = useCallback(() => {
+    currentUserIdRef.current = null;
+    workspaceLoadedRef.current = false;
+    accessTokenRef.current = null;
+    bootstrapRef.current = null;
+    activeCompanyIdRef.current = null;
+    setAccessToken(null);
+    setBootstrap(null);
+    setActiveCompanyId(null);
+    setDb(EMPTY_WORKSPACE);
+    setLegacyMigration(null);
+    setEmailComposerPrefill(null);
+    setError(null);
+  }, []);
+
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
@@ -142,77 +177,204 @@ export function ErpProvider({ children }: { children: ReactNode }) {
     }, 5000);
   }, []);
 
-  const loadSnapshot = useCallback(
-    async (token: string, companyId: string) => {
-      const snapshot = await apiRequest<ErpWorkspaceSnapshot>('/workspace', {
-        accessToken: token,
-        companyId,
-      });
-      setDb(snapshot);
-    },
-    [],
-  );
-
-  const refreshAll = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  const refreshAccessToken = useCallback(async (): Promise<string | null> => {
+    if (!isSupabaseConfiguredInBrowser()) return null;
     try {
-      if (!isSupabaseConfiguredInBrowser()) {
-        throw new Error(
-          'Supabase environment configuration is missing in the web app.',
-        );
-      }
       const supabase = createClient();
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-
-      if (!session?.access_token) {
-        setAccessToken(null);
-        setBootstrap(null);
-        setActiveCompanyId(null);
-        setDb(EMPTY_WORKSPACE);
-        return;
+      const { data, error: refreshErr } = await supabase.auth.refreshSession();
+      if (refreshErr || !data.session?.access_token) {
+        return null;
       }
+      accessTokenRef.current = data.session.access_token;
+      setAccessToken(data.session.access_token);
+      return data.session.access_token;
+    } catch {
+      return null;
+    }
+  }, []);
 
-      setAccessToken(session.access_token);
-      const savedCompanyId =
-        typeof window !== 'undefined'
-          ? window.localStorage.getItem(ACTIVE_COMPANY_STORAGE_KEY)
-          : null;
-
-      const boot = await apiRequest<AuthSessionBootstrap>('/auth/bootstrap', {
-        accessToken: session.access_token,
-        companyId: savedCompanyId,
-      });
-      setBootstrap(boot);
-      setActiveCompanyId(boot.activeCompanyId);
-
-      if (boot.activeCompanyId) {
-        if (typeof window !== 'undefined') {
-          window.localStorage.setItem(
-            ACTIVE_COMPANY_STORAGE_KEY,
-            boot.activeCompanyId,
-          );
-          const legacy = inspectAndBackupLegacyLocalStorage();
-          if (legacy) {
-            setLegacyMigration(legacy);
+  const authedApiRequest = useCallback(
+    async <T,>(
+      path: string,
+      options: {
+        method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+        body?: unknown;
+        accessToken: string;
+        companyId?: string | null;
+        idempotencyKey?: string;
+      },
+    ): Promise<T> => {
+      try {
+        return await apiRequest<T>(path, options);
+      } catch (err) {
+        if (err instanceof ApiClientError && err.status === 401) {
+          const freshToken = await refreshAccessToken();
+          if (freshToken && freshToken !== options.accessToken) {
+            return await apiRequest<T>(path, {
+              ...options,
+              accessToken: freshToken,
+            });
+          }
+          clearSessionState();
+          if (
+            typeof window !== 'undefined' &&
+            !window.location.pathname.startsWith('/login')
+          ) {
+            window.location.href =
+              '/login?error=Your+session+expired.+Please+sign+in+again.';
           }
         }
-        await loadSnapshot(session.access_token, boot.activeCompanyId);
-      } else {
-        setDb(EMPTY_WORKSPACE);
+        throw err;
       }
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Failed to connect to the ERP backend or database.',
+    },
+    [clearSessionState, refreshAccessToken],
+  );
+
+  const loadSnapshot = useCallback(
+    async (token: string, companyId: string) => {
+      const snapshot = await authedApiRequest<ErpWorkspaceSnapshot>(
+        '/workspace',
+        {
+          accessToken: token,
+          companyId,
+        },
       );
-    } finally {
-      setLoading(false);
-    }
-  }, [loadSnapshot]);
+      setDb(snapshot);
+      workspaceLoadedRef.current = true;
+      return snapshot;
+    },
+    [authedApiRequest],
+  );
+
+  const syncSession = useCallback(
+    async (
+      explicitSession?: Session | null,
+      preferredCompanyId?: string | null,
+    ): Promise<AuthSessionBootstrap | null> => {
+      const seq = ++syncSeqRef.current;
+      setLoading(true);
+      setError(null);
+      try {
+        if (!isSupabaseConfiguredInBrowser()) {
+          throw new Error(
+            'Supabase environment configuration is missing in the web app.',
+          );
+        }
+
+        const supabase = createClient();
+        let session = explicitSession;
+        if (session === undefined) {
+          const { data, error: sessionErr } = await supabase.auth.getSession();
+          if (sessionErr) {
+            throw sessionErr;
+          }
+          session = data.session;
+        }
+
+        // Proactively refresh an expired or about-to-expire token
+        if (
+          session?.expires_at &&
+          session.expires_at * 1000 <= Date.now() + 30_000
+        ) {
+          const { data: refreshed } = await supabase.auth.refreshSession();
+          session = refreshed.session ?? session;
+        }
+
+        if (seq !== syncSeqRef.current) return null;
+
+        if (!session?.access_token) {
+          clearSessionState();
+          return null;
+        }
+
+        const incomingUserId = session.user?.id ?? null;
+        const userSwitched =
+          Boolean(currentUserIdRef.current) &&
+          Boolean(incomingUserId) &&
+          currentUserIdRef.current !== incomingUserId;
+
+        if (userSwitched) {
+          workspaceLoadedRef.current = false;
+          setBootstrap(null);
+          setActiveCompanyId(null);
+          setDb(EMPTY_WORKSPACE);
+          setLegacyMigration(null);
+          if (typeof window !== 'undefined') {
+            window.localStorage.removeItem(ACTIVE_COMPANY_STORAGE_KEY);
+          }
+        }
+
+        currentUserIdRef.current = incomingUserId;
+        accessTokenRef.current = session.access_token;
+        setAccessToken(session.access_token);
+
+        const savedCompanyId =
+          preferredCompanyId !== undefined
+            ? preferredCompanyId
+            : typeof window !== 'undefined' && !userSwitched
+              ? window.localStorage.getItem(ACTIVE_COMPANY_STORAGE_KEY)
+              : null;
+
+        const boot = await authedApiRequest<AuthSessionBootstrap>(
+          '/auth/bootstrap',
+          {
+            accessToken: session.access_token,
+            companyId: savedCompanyId,
+          },
+        );
+
+        if (seq !== syncSeqRef.current) return null;
+
+        const activeToken = accessTokenRef.current ?? session.access_token;
+        bootstrapRef.current = boot;
+        setBootstrap(boot);
+        activeCompanyIdRef.current = boot.activeCompanyId;
+        setActiveCompanyId(boot.activeCompanyId);
+
+        if (boot.activeCompanyId) {
+          if (typeof window !== 'undefined') {
+            window.localStorage.setItem(
+              ACTIVE_COMPANY_STORAGE_KEY,
+              boot.activeCompanyId,
+            );
+            const legacy = inspectAndBackupLegacyLocalStorage();
+            if (legacy) {
+              setLegacyMigration(legacy);
+            }
+          }
+          await loadSnapshot(activeToken, boot.activeCompanyId);
+        } else {
+          workspaceLoadedRef.current = false;
+          setDb(EMPTY_WORKSPACE);
+          if (typeof window !== 'undefined') {
+            window.localStorage.removeItem(ACTIVE_COMPANY_STORAGE_KEY);
+          }
+        }
+
+        return boot;
+      } catch (err) {
+        if (seq !== syncSeqRef.current) return null;
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Failed to connect to the ERP backend or database.',
+        );
+        return null;
+      } finally {
+        if (seq === syncSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [authedApiRequest, clearSessionState, loadSnapshot],
+  );
+
+  const refreshAll = useCallback(
+    async (preferredCompanyId?: string | null) => {
+      return syncSession(undefined, preferredCompanyId);
+    },
+    [syncSession],
+  );
 
   useEffect(() => {
     void refreshAll();
@@ -221,53 +383,123 @@ export function ErpProvider({ children }: { children: ReactNode }) {
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange(
-      (_event: AuthChangeEvent, session: Session | null) => {
-      if (!session?.access_token) {
-        setAccessToken(null);
-        setBootstrap(null);
-        setActiveCompanyId(null);
-        setDb(EMPTY_WORKSPACE);
-      } else {
+      (event: AuthChangeEvent, session: Session | null) => {
+        if (event === 'SIGNED_OUT' || !session?.access_token) {
+          if (typeof window !== 'undefined') {
+            window.localStorage.removeItem(ACTIVE_COMPANY_STORAGE_KEY);
+          }
+          clearSessionState();
+          setLoading(false);
+          return;
+        }
+
+        accessTokenRef.current = session.access_token;
         setAccessToken(session.access_token);
-      }
-    });
+
+        if (event === 'PASSWORD_RECOVERY') {
+          return;
+        }
+
+        const incomingUserId = session.user?.id ?? null;
+        const userChanged =
+          Boolean(incomingUserId) &&
+          currentUserIdRef.current !== incomingUserId;
+        const needsBootstrap =
+          event === 'SIGNED_IN' ||
+          userChanged ||
+          !bootstrapRef.current ||
+          (Boolean(bootstrapRef.current.activeCompanyId) &&
+            !workspaceLoadedRef.current);
+
+        if (needsBootstrap) {
+          void syncSession(session);
+        }
+      },
+    );
     return () => subscription.unsubscribe();
-  }, [refreshAll]);
+  }, [clearSessionState, refreshAll, syncSession]);
 
   const refreshWorkspace = useCallback(async () => {
-    if (!accessToken || !activeCompanyId) return;
-    await loadSnapshot(accessToken, activeCompanyId);
-  }, [accessToken, activeCompanyId, loadSnapshot]);
+    const token = accessTokenRef.current ?? accessToken;
+    const companyId = activeCompanyIdRef.current ?? activeCompanyId;
+    if (!token || !companyId) {
+      await refreshAll();
+      return;
+    }
+    await loadSnapshot(token, companyId);
+  }, [accessToken, activeCompanyId, loadSnapshot, refreshAll]);
 
   const requireAuth = useCallback(() => {
-    if (!accessToken || !activeCompanyId) {
+    const token = accessTokenRef.current ?? accessToken;
+    const companyId = activeCompanyIdRef.current ?? activeCompanyId;
+    if (!token || !companyId) {
       throw new Error('Active company workspace session is required.');
     }
-    return { accessToken, companyId: activeCompanyId };
+    return { accessToken: token, companyId };
   }, [accessToken, activeCompanyId]);
 
   const switchCompany = useCallback(
     async (companyId: string) => {
-      if (!accessToken) return;
-      if (typeof window !== 'undefined') {
-        window.localStorage.setItem(ACTIVE_COMPANY_STORAGE_KEY, companyId);
+      const token = accessTokenRef.current ?? accessToken;
+      if (!token) {
+        throw new Error('Authentication session is required.');
       }
-      setActiveCompanyId(companyId);
-      await loadSnapshot(accessToken, companyId);
+      const allowed = bootstrapRef.current?.companies.some(
+        (c) => c.companyId === companyId,
+      );
+      if (bootstrapRef.current && !allowed) {
+        const message = 'You are not authorized to access that company workspace.';
+        pushToast({ type: 'error', title: 'Workspace switch blocked', description: message });
+        throw new Error(message);
+      }
+
+      const prevCompanyId = activeCompanyIdRef.current;
+      setLoading(true);
+      setError(null);
+      try {
+        await loadSnapshot(token, companyId);
+        activeCompanyIdRef.current = companyId;
+        setActiveCompanyId(companyId);
+        setBootstrap((prev) =>
+          prev ? { ...prev, activeCompanyId: companyId } : prev,
+        );
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem(ACTIVE_COMPANY_STORAGE_KEY, companyId);
+        }
+      } catch (err) {
+        activeCompanyIdRef.current = prevCompanyId;
+        const message =
+          err instanceof Error ? err.message : 'Unable to switch company workspace.';
+        pushToast({
+          type: 'error',
+          title: 'Workspace switch failed',
+          description: message,
+        });
+        throw err;
+      } finally {
+        setLoading(false);
+      }
     },
-    [accessToken, loadSnapshot],
+    [accessToken, loadSnapshot, pushToast],
   );
 
   const signOut = useCallback(async () => {
-    if (isSupabaseConfiguredInBrowser()) {
-      const supabase = createClient();
-      await supabase.auth.signOut();
-    }
+    clearSessionState();
     if (typeof window !== 'undefined') {
       window.localStorage.removeItem(ACTIVE_COMPANY_STORAGE_KEY);
     }
-    window.location.href = '/login';
-  }, []);
+    if (isSupabaseConfiguredInBrowser()) {
+      try {
+        const supabase = createClient();
+        await supabase.auth.signOut();
+      } catch {
+        // Proceed to login even if remote revocation fails
+      }
+    }
+    if (typeof window !== 'undefined') {
+      window.location.href = '/login';
+    }
+  }, [clearSessionState]);
 
   const completeOnboarding: ErpContextValue['completeOnboarding'] = useCallback(
     async (input) => {
@@ -868,10 +1100,15 @@ export function ErpProvider({ children }: { children: ReactNode }) {
       async (invoiceId, input) => {
         const auth = requireAuth();
         try {
-          await apiRequest(`/invoices/${invoiceId}/payments`, {
+          const idempotencyKey =
+            input.idempotencyKey ||
+            `pay-${invoiceId}-${input.date}-${input.amount}-${input.method}-${input.reference || createId('p')}`;
+          const { idempotencyKey: _ignored, ...payload } = input;
+          await authedApiRequest(`/invoices/${invoiceId}/payments`, {
             method: 'POST',
             ...auth,
-            body: input,
+            idempotencyKey,
+            body: payload,
           });
           await loadSnapshot(auth.accessToken, auth.companyId);
           pushToast({ type: 'success', title: 'Payment recorded' });
@@ -884,7 +1121,7 @@ export function ErpProvider({ children }: { children: ReactNode }) {
           };
         }
       },
-      [loadSnapshot, pushToast, requireAuth],
+      [authedApiRequest, loadSnapshot, pushToast, requireAuth],
     );
 
   const downloadQuotePdf = useCallback(
@@ -935,7 +1172,11 @@ export function ErpProvider({ children }: { children: ReactNode }) {
             ? 'Email scheduled'
             : msg.status === 'SENT'
               ? 'Email delivered'
-              : 'Email delivery failed',
+              : msg.status === 'QUEUED' || msg.status === 'SENDING'
+                ? 'Email queued for delivery'
+                : msg.status === 'DRAFT'
+                  ? 'Email draft saved'
+                  : 'Email delivery failed',
         description:
           msg.status === 'FAILED'
             ? msg.lastError ?? 'Delivery error'
@@ -949,18 +1190,28 @@ export function ErpProvider({ children }: { children: ReactNode }) {
   const retryEmail = useCallback(
     async (emailId: string) => {
       const auth = requireAuth();
-      const msg = await apiRequest<EmailMessageSummary>(
+      const msg = await authedApiRequest<EmailMessageSummary>(
         `/email/messages/${emailId}/retry`,
         { method: 'POST', ...auth },
       );
       await loadSnapshot(auth.accessToken, auth.companyId);
+      const isSuccess =
+        msg.status === 'SENT' ||
+        msg.status === 'QUEUED' ||
+        msg.status === 'SCHEDULED' ||
+        msg.status === 'SENDING';
       pushToast({
-        type: msg.status === 'SENT' ? 'success' : 'error',
-        title: msg.status === 'SENT' ? 'Email retry succeeded' : 'Retry failed',
+        type: isSuccess ? 'success' : 'error',
+        title:
+          msg.status === 'SENT'
+            ? 'Email retry succeeded'
+            : isSuccess
+              ? 'Email queued for retry'
+              : 'Retry failed',
         description: msg.lastError ?? undefined,
       });
     },
-    [loadSnapshot, pushToast, requireAuth],
+    [authedApiRequest, loadSnapshot, pushToast, requireAuth],
   );
 
   const saveEmailTemplate = useCallback(
@@ -990,15 +1241,32 @@ export function ErpProvider({ children }: { children: ReactNode }) {
     useCallback(
       async (input) => {
         const auth = requireAuth();
-        await apiRequest('/settings', {
+        await authedApiRequest('/settings', {
           method: 'PATCH',
           ...auth,
           body: input,
         });
-        await loadSnapshot(auth.accessToken, auth.companyId);
+        const snapshot = await loadSnapshot(auth.accessToken, auth.companyId);
+        setBootstrap((prev) =>
+          prev
+            ? {
+                ...prev,
+                companies: prev.companies.map((c) =>
+                  c.companyId === auth.companyId
+                    ? {
+                        ...c,
+                        name: snapshot.settings.companyName || c.name,
+                        currency: snapshot.settings.currency || c.currency,
+                        timezone: snapshot.settings.timezone || c.timezone,
+                      }
+                    : c,
+                ),
+              }
+            : prev,
+        );
         pushToast({ type: 'success', title: 'Company settings saved' });
       },
-      [loadSnapshot, pushToast, requireAuth],
+      [authedApiRequest, loadSnapshot, pushToast, requireAuth],
     );
 
   const updateAutomationConfig = useCallback(
@@ -1096,6 +1364,8 @@ export function ErpProvider({ children }: { children: ReactNode }) {
       emailComposerPrefill,
       pushToast,
       dismissToast,
+      refreshAll,
+      syncSession,
       refreshWorkspace,
       switchCompany,
       signOut,
@@ -1183,6 +1453,7 @@ export function ErpProvider({ children }: { children: ReactNode }) {
       moveLeadStage,
       pushToast,
       recordInvoicePayment,
+      refreshAll,
       refreshWorkspace,
       removeTeamMember,
       retryEmail,
@@ -1192,6 +1463,7 @@ export function ErpProvider({ children }: { children: ReactNode }) {
       setQuoteStatus,
       signOut,
       switchCompany,
+      syncSession,
       toasts,
       toggleFollowUpTask,
       updateAutomationConfig,

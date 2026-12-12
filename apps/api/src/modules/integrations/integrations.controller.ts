@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -12,11 +13,13 @@ import {
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { IntegrationProvider } from '@salesflow/shared-types';
 import {
+  IsArray,
   IsBoolean,
   IsEmail,
   IsInt,
   IsOptional,
   IsString,
+  IsUUID,
   Max,
   Min,
 } from 'class-validator';
@@ -25,10 +28,20 @@ import { AuthGuard, CompanyGuard, RolesGuard } from '../auth/auth.guards';
 import { CurrentCompany, Roles, type CompanyContext } from '../auth/auth.types';
 import { IntegrationsService } from './integrations.service';
 
+const GOOGLE_PROVIDERS = new Set(['GOOGLE_CONTACTS', 'GMAIL']);
+const ALL_PROVIDERS = new Set(['GOOGLE_CONTACTS', 'GMAIL', 'SMTP']);
+
 class SyncGoogleContactsDto {
   @IsOptional()
   @IsBoolean()
   overwriteManual?: boolean;
+}
+
+class ExportGoogleContactsDto {
+  @IsOptional()
+  @IsArray()
+  @IsUUID('all', { each: true })
+  contactIds?: string[];
 }
 
 class SaveSmtpDto {
@@ -58,6 +71,12 @@ class SaveSmtpDto {
   fromName?: string;
 }
 
+class SendTestSmtpEmailDto {
+  @IsOptional()
+  @IsEmail()
+  toEmail?: string;
+}
+
 @ApiTags('Integrations')
 @Controller('v1/integrations')
 export class IntegrationsController {
@@ -76,9 +95,17 @@ export class IntegrationsController {
   @Roles('Owner', 'Admin')
   startGoogleOAuth(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('provider') provider: 'GOOGLE_CONTACTS' | 'GMAIL',
+    @Param('provider') provider: string,
   ) {
-    return this.integrationsService.startGoogleOAuth(ctx, provider);
+    if (!GOOGLE_PROVIDERS.has(provider)) {
+      throw new BadRequestException(
+        'Google OAuth provider must be GOOGLE_CONTACTS or GMAIL.',
+      );
+    }
+    return this.integrationsService.startGoogleOAuth(
+      ctx,
+      provider as 'GOOGLE_CONTACTS' | 'GMAIL',
+    );
   }
 
   @Get('google/callback')
@@ -103,9 +130,17 @@ export class IntegrationsController {
   @Roles('Owner', 'Admin')
   async testConnection(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('provider') provider: IntegrationProvider,
+    @Param('provider') provider: string,
   ) {
-    return this.integrationsService.testConnection(ctx, provider);
+    if (!ALL_PROVIDERS.has(provider)) {
+      throw new BadRequestException(
+        'Integration provider must be GOOGLE_CONTACTS, GMAIL, or SMTP.',
+      );
+    }
+    return this.integrationsService.testConnection(
+      ctx,
+      provider as IntegrationProvider,
+    );
   }
 
   @Post('google-contacts/sync')
@@ -122,6 +157,20 @@ export class IntegrationsController {
     );
   }
 
+  @Post('google-contacts/export')
+  @ApiBearerAuth()
+  @UseGuards(AuthGuard, CompanyGuard, RolesGuard)
+  @Roles('Owner', 'Admin', 'Sales')
+  async exportGoogleContacts(
+    @CurrentCompany() ctx: CompanyContext,
+    @Body() body: ExportGoogleContactsDto,
+  ) {
+    return this.integrationsService.exportContactsToGoogle(
+      ctx,
+      body?.contactIds,
+    );
+  }
+
   @Post('smtp/configure')
   @ApiBearerAuth()
   @UseGuards(AuthGuard, CompanyGuard, RolesGuard)
@@ -133,14 +182,33 @@ export class IntegrationsController {
     return this.integrationsService.saveSmtpConfig(ctx, body);
   }
 
+  @Post('smtp/test-email')
+  @ApiBearerAuth()
+  @UseGuards(AuthGuard, CompanyGuard, RolesGuard)
+  @Roles('Owner', 'Admin')
+  async sendSmtpTestEmail(
+    @CurrentCompany() ctx: CompanyContext,
+    @Body() body: SendTestSmtpEmailDto,
+  ) {
+    return this.integrationsService.sendSmtpTestEmail(ctx, body?.toEmail);
+  }
+
   @Delete(':provider')
   @ApiBearerAuth()
   @UseGuards(AuthGuard, CompanyGuard, RolesGuard)
   @Roles('Owner', 'Admin')
   async disconnect(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('provider') provider: IntegrationProvider,
+    @Param('provider') provider: string,
   ) {
-    return this.integrationsService.disconnect(ctx, provider);
+    if (!ALL_PROVIDERS.has(provider)) {
+      throw new BadRequestException(
+        'Integration provider must be GOOGLE_CONTACTS, GMAIL, or SMTP.',
+      );
+    }
+    return this.integrationsService.disconnect(
+      ctx,
+      provider as IntegrationProvider,
+    );
   }
 }

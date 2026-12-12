@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   CanActivate,
   ExecutionContext,
   ForbiddenException,
@@ -13,6 +14,9 @@ import {
   type AuthenticatedRequest,
 } from './auth.types';
 import { SupabaseAuthService } from './supabase-auth.service';
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 @Injectable()
 export class AuthGuard implements CanActivate {
@@ -47,6 +51,12 @@ export class CompanyGuard implements CanActivate {
         ? headerCompanyId.trim()
         : undefined;
 
+    if (requestedCompanyId && !UUID_RE.test(requestedCompanyId)) {
+      throw new BadRequestException(
+        'Invalid X-Company-Id header format; expected a valid company UUID.',
+      );
+    }
+
     const membership = await this.prisma.companyMembership.findFirst({
       where: {
         userId: authUser.id,
@@ -69,6 +79,12 @@ export class CompanyGuard implements CanActivate {
       }
       throw new ForbiddenException(
         'No active company workspace found. Complete company setup first.',
+      );
+    }
+
+    if (!membership.user.isActive) {
+      throw new ForbiddenException(
+        'Your user account is inactive. Contact a workspace administrator.',
       );
     }
 

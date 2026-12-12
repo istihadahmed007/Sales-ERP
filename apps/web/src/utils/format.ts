@@ -1,17 +1,34 @@
+const ZERO_DECIMAL_CURRENCIES = new Set([
+  'BIF', 'CLP', 'DJF', 'GNF', 'ISK', 'JPY', 'KMF', 'KRW', 'PYG', 'RWF', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF',
+]);
+
+const THREE_DECIMAL_CURRENCIES = new Set([
+  'BHD', 'IQD', 'JOD', 'KWD', 'LYD', 'OMR', 'TND',
+]);
+
+export function getCurrencyFractionDigits(currency: string = 'USD'): number {
+  const code = (currency || 'USD').trim().toUpperCase();
+  if (ZERO_DECIMAL_CURRENCIES.has(code)) return 0;
+  if (THREE_DECIMAL_CURRENCIES.has(code)) return 3;
+  return 2;
+}
+
 export function formatCurrency(
   value: number,
   currency: string = 'USD',
 ): string {
   const safe = Number.isFinite(value) ? value : 0;
+  const code = (currency || 'USD').trim().toUpperCase();
+  const digits = getCurrencyFractionDigits(code);
   try {
     return new Intl.NumberFormat('en-US', {
       style: 'currency',
-      currency: currency || 'USD',
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
+      currency: code,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
     }).format(safe);
   } catch {
-    return `${currency || 'USD'} ${safe.toFixed(2)}`;
+    return `${code} ${safe.toFixed(digits)}`;
   }
 }
 
@@ -24,7 +41,7 @@ export function formatCompactCurrency(
     try {
       return new Intl.NumberFormat('en-US', {
         style: 'currency',
-        currency: currency || 'USD',
+        currency: (currency || 'USD').trim().toUpperCase(),
         notation: 'compact',
         maximumFractionDigits: 1,
       }).format(safe);
@@ -44,12 +61,22 @@ export function formatPercent(value: number, decimals = 1): string {
   return `${safe.toFixed(decimals)}%`;
 }
 
-export function roundCurrency(value: number): number {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
+export function roundCurrency(value: number, currency: string = 'USD'): number {
+  if (!Number.isFinite(value)) return 0;
+  const digits = getCurrencyFractionDigits(currency);
+  const sign = value < 0 ? -1 : 1;
+  const abs = Math.abs(value);
+  const scaled = Number(`${abs}e${digits}`);
+  const rounded = Math.round(scaled) / 10 ** digits;
+  const result = sign * rounded;
+  return Object.is(result, -0) ? 0 : result;
 }
 
 export function escapeCsvCell(value: unknown): string {
-  const str = value === null || value === undefined ? '' : String(value);
+  let str = value === null || value === undefined ? '' : String(value);
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }

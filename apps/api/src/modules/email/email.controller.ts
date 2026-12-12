@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Param,
+  ParseUUIDPipe,
   Post,
   UseGuards,
 } from '@nestjs/common';
@@ -14,6 +15,7 @@ import {
   IsIn,
   IsOptional,
   IsString,
+  IsUUID,
 } from 'class-validator';
 import { AuthGuard, CompanyGuard, RolesGuard } from '../auth/auth.guards';
 import { CurrentCompany, Roles, type CompanyContext } from '../auth/auth.types';
@@ -21,7 +23,7 @@ import { EmailService } from './email.service';
 
 class UpsertTemplateDto {
   @IsOptional()
-  @IsString()
+  @IsUUID()
   id?: string;
 
   @IsOptional()
@@ -81,31 +83,31 @@ class SendEmailDto {
   provider?: 'GMAIL' | 'SMTP';
 
   @IsOptional()
-  @IsString()
+  @IsUUID()
   templateId?: string;
 
   @IsOptional()
-  @IsString()
+  @IsUUID()
   contactId?: string;
 
   @IsOptional()
-  @IsString()
+  @IsUUID()
   customerId?: string;
 
   @IsOptional()
-  @IsString()
+  @IsUUID()
   leadId?: string;
 
   @IsOptional()
-  @IsString()
+  @IsUUID()
   quoteId?: string;
 
   @IsOptional()
-  @IsString()
+  @IsUUID()
   orderId?: string;
 
   @IsOptional()
-  @IsString()
+  @IsUUID()
   invoiceId?: string;
 
   @IsOptional()
@@ -113,7 +115,7 @@ class SendEmailDto {
   attachmentType?: EmailAttachmentType;
 
   @IsOptional()
-  @IsString()
+  @IsUUID()
   attachmentId?: string;
 
   @IsOptional()
@@ -166,7 +168,7 @@ export class EmailController {
   @Roles('Owner', 'Admin', 'Sales', 'Accountant')
   async retryEmail(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.emailService.retryEmail(ctx, id);
   }

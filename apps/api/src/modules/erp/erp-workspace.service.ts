@@ -1,10 +1,13 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import type {
-  ErpWorkspaceSnapshot,
-  PaymentTerms,
-  SystemRoleName,
+import { randomBytes } from 'node:crypto';
+import {
+  PAYMENT_TERMS,
+  type ErpWorkspaceSnapshot,
+  type PaymentTerms,
+  type SystemRoleName,
 } from '@salesflow/shared-types';
 import {
+  getPhoneMatchVariants,
   isIdentifiableSeedRecord,
   isSeededRepName,
   normalizeEmail,
@@ -364,6 +367,9 @@ export class ErpWorkspaceService {
       defaultPaymentTerms?: string;
     },
   ) {
+    if (input.companyName !== undefined && !input.companyName.trim()) {
+      throw new BadRequestException('Company name cannot be empty.');
+    }
     if (
       input.defaultTaxRate !== undefined &&
       (!Number.isFinite(input.defaultTaxRate) ||
@@ -373,51 +379,106 @@ export class ErpWorkspaceService {
       throw new BadRequestException('Default tax rate must be between 0% and 100%.');
     }
 
-    const updated = await this.prisma.company.update({
-      where: { id: ctx.companyId },
-      data: {
-        ...(input.companyName !== undefined
-          ? { name: input.companyName.trim() }
-          : {}),
-        ...(input.legalName !== undefined
-          ? { legalName: input.legalName.trim() || null }
-          : {}),
-        ...(input.taxId !== undefined
-          ? { taxId: input.taxId.trim() || null }
-          : {}),
-        ...(input.companyAddress !== undefined
-          ? { address: input.companyAddress.trim() || null }
-          : {}),
-        ...(input.companyPhone !== undefined
-          ? { phone: input.companyPhone.trim() || null }
-          : {}),
-        ...(input.companyEmail !== undefined
-          ? { email: input.companyEmail.trim() || null }
-          : {}),
-        ...(input.currency !== undefined
-          ? { baseCurrency: input.currency.trim().toUpperCase() }
-          : {}),
-        ...(input.timezone !== undefined
-          ? { timezone: input.timezone.trim() }
-          : {}),
-        ...(input.defaultTaxRate !== undefined
-          ? { defaultTaxRate: input.defaultTaxRate }
-          : {}),
-        ...(input.defaultPaymentTerms !== undefined
-          ? { defaultPaymentTerms: input.defaultPaymentTerms }
-          : {}),
-      },
-    });
+    let validatedCurrency: string | undefined;
+    if (input.currency !== undefined) {
+      const code = input.currency.trim().toUpperCase();
+      if (!/^[A-Z]{3}$/.test(code)) {
+        throw new BadRequestException(
+          'Currency must be a valid 3-letter ISO 4217 code.',
+        );
+      }
+      try {
+        new Intl.NumberFormat('en-US', { style: 'currency', currency: code });
+      } catch {
+        throw new BadRequestException(`Unsupported currency "${code}".`);
+      }
+      validatedCurrency = code;
+    }
 
-    await this.prisma.activityLog.create({
-      data: {
-        companyId: ctx.companyId,
-        entityType: 'system',
-        entityId: ctx.companyId,
-        title: 'Company settings updated',
-        description: `Updated profile (${updated.name}, ${updated.baseCurrency}, ${updated.timezone}).`,
-        actor: ctx.userName,
-      },
+    let validatedTimezone: string | undefined;
+    if (input.timezone !== undefined) {
+      const tz = input.timezone.trim();
+      try {
+        new Intl.DateTimeFormat('en-US', { timeZone: tz });
+      } catch {
+        throw new BadRequestException(`Invalid IANA timezone "${tz}".`);
+      }
+      validatedTimezone = tz;
+    }
+
+    if (
+      input.defaultPaymentTerms !== undefined &&
+      !PAYMENT_TERMS.includes(input.defaultPaymentTerms as PaymentTerms)
+    ) {
+      throw new BadRequestException(
+        `Invalid default payment terms "${input.defaultPaymentTerms}".`,
+      );
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.company.update({
+        where: { id: ctx.companyId },
+        data: {
+          ...(input.companyName !== undefined
+            ? { name: input.companyName.trim() }
+            : {}),
+          ...(input.legalName !== undefined
+            ? { legalName: input.legalName.trim() || null }
+            : {}),
+          ...(input.taxId !== undefined
+            ? { taxId: input.taxId.trim() || null }
+            : {}),
+          ...(input.companyAddress !== undefined
+            ? { address: input.companyAddress.trim() || null }
+            : {}),
+          ...(input.companyPhone !== undefined
+            ? { phone: input.companyPhone.trim() || null }
+            : {}),
+          ...(input.companyEmail !== undefined
+            ? { email: input.companyEmail.trim() || null }
+            : {}),
+          ...(validatedCurrency !== undefined
+            ? { baseCurrency: validatedCurrency }
+            : {}),
+          ...(validatedTimezone !== undefined
+            ? { timezone: validatedTimezone }
+            : {}),
+          ...(input.defaultTaxRate !== undefined
+            ? { defaultTaxRate: input.defaultTaxRate }
+            : {}),
+          ...(input.defaultPaymentTerms !== undefined
+            ? { defaultPaymentTerms: input.defaultPaymentTerms }
+            : {}),
+        },
+      });
+
+      await tx.activityLog.create({
+        data: {
+          companyId: ctx.companyId,
+          entityType: 'system',
+          entityId: ctx.companyId,
+          title: 'Company settings updated',
+          description: `Updated profile (${updated.name}, ${updated.baseCurrency}, ${updated.timezone}).`,
+          actor: ctx.userName,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          companyId: ctx.companyId,
+          actorUserId: ctx.userId,
+          action: 'company.settings_updated',
+          entityType: 'company',
+          entityId: ctx.companyId,
+          afterJson: {
+            name: updated.name,
+            baseCurrency: updated.baseCurrency,
+            timezone: updated.timezone,
+            defaultTaxRate: Number(updated.defaultTaxRate),
+            defaultPaymentTerms: updated.defaultPaymentTerms,
+          },
+        },
+      });
     });
 
     return { ok: true };
@@ -469,26 +530,41 @@ export class ErpWorkspaceService {
         const emailNormalized = normalizeEmail(email);
         const phoneNormalized = normalizePhone(phone);
 
-        customerCount += 1;
-        const accountCode =
-          String(c.accountCode ?? '').trim() ||
-          `CUST-${String(customerCount).padStart(4, '0')}`;
-
-        const exists = await tx.customer.findUnique({
-          where: {
-            companyId_accountCode: { companyId: ctx.companyId, accountCode },
-          },
-        });
-        if (exists) continue;
+        const requestedCode = String(c.accountCode ?? '').trim();
+        let accountCode = requestedCode;
+        if (requestedCode) {
+          const exists = await tx.customer.findUnique({
+            where: {
+              companyId_accountCode: { companyId: ctx.companyId, accountCode: requestedCode },
+            },
+          });
+          if (exists) continue;
+        } else {
+          customerCount += 1;
+          accountCode = `CUST-${String(customerCount).padStart(4, '0')}`;
+          while (
+            await tx.customer.findUnique({
+              where: {
+                companyId_accountCode: { companyId: ctx.companyId, accountCode },
+              },
+            })
+          ) {
+            customerCount += 1;
+            accountCode = `CUST-${String(customerCount).padStart(4, '0')}`;
+          }
+        }
 
         let contactId: string | null = null;
         if (emailNormalized || phoneNormalized) {
+          const phoneVariants = getPhoneMatchVariants(phoneNormalized);
           const contact = await tx.contact.findFirst({
             where: {
               companyId: ctx.companyId,
               OR: [
                 ...(emailNormalized ? [{ emailNormalized }] : []),
-                ...(phoneNormalized ? [{ phoneNormalized }] : []),
+                ...(phoneVariants.length > 0
+                  ? [{ phoneNormalized: { in: phoneVariants } }]
+                  : []),
               ],
             },
           });
@@ -504,6 +580,7 @@ export class ErpWorkspaceService {
                 emailNormalized,
                 phone: phone || null,
                 phoneNormalized,
+                unsubscribeToken: randomBytes(24).toString('hex'),
                 source: 'CRM_MIGRATION',
               },
             });
@@ -544,6 +621,10 @@ export class ErpWorkspaceService {
           where: { companyId_sku: { companyId: ctx.companyId, sku } },
         });
         if (existing) continue;
+        const safePrice = Number(p.unitPrice ?? 0);
+        const safeCost = Number(p.cost ?? 0);
+        const safeStock = Number(p.stockQuantity ?? 0);
+        const safeReorder = Number(p.reorderLevel ?? 0);
         await tx.product.create({
           data: {
             companyId: ctx.companyId,
@@ -551,10 +632,20 @@ export class ErpWorkspaceService {
             name,
             category: String(p.category ?? 'General'),
             unit: String(p.unit ?? 'Unit'),
-            unitPrice: roundCurrency(Number(p.unitPrice ?? 0)),
-            cost: roundCurrency(Number(p.cost ?? 0)),
-            stockQuantity: Math.max(0, Math.floor(Number(p.stockQuantity ?? 0))),
-            reorderLevel: Math.max(0, Math.floor(Number(p.reorderLevel ?? 0))),
+            unitPrice: roundCurrency(
+              Number.isFinite(safePrice) ? Math.max(0, safePrice) : 0,
+              ctx.currency,
+            ),
+            cost: roundCurrency(
+              Number.isFinite(safeCost) ? Math.max(0, safeCost) : 0,
+              ctx.currency,
+            ),
+            stockQuantity: Number.isFinite(safeStock)
+              ? Math.max(0, Math.floor(safeStock))
+              : 0,
+            reorderLevel: Number.isFinite(safeReorder)
+              ? Math.max(0, Math.floor(safeReorder))
+              : 0,
             active: p.active !== false,
           },
         });
@@ -566,18 +657,62 @@ export class ErpWorkspaceService {
         const companyName = String(l.company ?? '').trim();
         if (!name && !companyName) continue;
         const rep = String(l.owner ?? '');
+        const leadEmail = String(l.email ?? '').trim();
+        const leadPhone = String(l.phone ?? '').trim();
+        const leadEmailNorm = normalizeEmail(leadEmail);
+        const leadPhoneNorm = normalizePhone(leadPhone);
+        const safeEst = Number(l.estimatedValue ?? 0);
+
+        let leadContactId: string | null = null;
+        if (leadEmailNorm || leadPhoneNorm) {
+          const phoneVariants = getPhoneMatchVariants(leadPhoneNorm);
+          const existingContact = await tx.contact.findFirst({
+            where: {
+              companyId: ctx.companyId,
+              OR: [
+                ...(leadEmailNorm ? [{ emailNormalized: leadEmailNorm }] : []),
+                ...(phoneVariants.length > 0
+                  ? [{ phoneNormalized: { in: phoneVariants } }]
+                  : []),
+              ],
+            },
+          });
+          if (existingContact) {
+            leadContactId = existingContact.id;
+          } else {
+            const createdContact = await tx.contact.create({
+              data: {
+                companyId: ctx.companyId,
+                fullName: name || companyName,
+                companyName: companyName || null,
+                email: leadEmail || null,
+                emailNormalized: leadEmailNorm,
+                phone: leadPhone || null,
+                phoneNormalized: leadPhoneNorm,
+                unsubscribeToken: randomBytes(24).toString('hex'),
+                source: 'CRM_MIGRATION',
+              },
+            });
+            leadContactId = createdContact.id;
+          }
+        }
+
         await tx.lead.create({
           data: {
             companyId: ctx.companyId,
+            contactId: leadContactId,
             name: name || companyName,
             companyName: companyName || name,
-            email: String(l.email ?? '').trim(),
-            emailNormalized: normalizeEmail(String(l.email ?? '')),
-            phone: String(l.phone ?? '').trim(),
-            phoneNormalized: normalizePhone(String(l.phone ?? '')),
+            email: leadEmail,
+            emailNormalized: leadEmailNorm,
+            phone: leadPhone,
+            phoneNormalized: leadPhoneNorm,
             source: String(l.source ?? 'Inbound Web'),
             owner: isSeededRepName(rep) ? ctx.userName : rep || ctx.userName,
-            estimatedValue: roundCurrency(Number(l.estimatedValue ?? 0)),
+            estimatedValue: roundCurrency(
+              Number.isFinite(safeEst) ? Math.max(0, safeEst) : 0,
+              ctx.currency,
+            ),
             expectedCloseDate: String(l.expectedCloseDate ?? ''),
             status: String(l.status ?? 'New'),
             notes: String(l.notes ?? ''),

@@ -301,6 +301,7 @@ model Contact {
   @@index([companyId, fullName])
   @@index([companyId, emailNormalized])
   @@index([companyId, phoneNormalized])
+  @@index([companyId, googleResourceName])
   @@map("contacts")
 }
 
@@ -342,6 +343,7 @@ model Customer {
 
   @@unique([companyId, accountCode])
   @@index([companyId, status])
+  @@index([companyId, emailNormalized])
   @@index([contactId])
   @@index([assignedUserId])
   @@map("customers")
@@ -383,6 +385,7 @@ model Lead {
   emailMessages        EmailMessage[]
 
   @@index([companyId, status, archived])
+  @@index([companyId, emailNormalized])
   @@index([contactId])
   @@index([customerId])
   @@index([ownerUserId])
@@ -607,6 +610,7 @@ model Invoice {
   emailMessages  EmailMessage[]
 
   @@unique([companyId, invoiceNumber])
+  @@unique([companyId, orderId])
   @@index([companyId, status, dueDate])
   @@index([orderId])
   @@index([customerId])

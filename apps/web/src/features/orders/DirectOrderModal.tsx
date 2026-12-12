@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Plus, Trash2 } from 'lucide-react';
 import { Modal } from '@/components/ui/Modal';
 import {
@@ -61,9 +61,16 @@ export function DirectOrderModal({
   const [lineItems, setLineItems] = useState<EditableLineItem[]>([]);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+
     const today = todayISO(undefined, timezone);
     const defaultCustId = prefillCustomerId || sortedCustomers[0]?.id || '';
     const cust = db.customers.find((c) => c.id === defaultCustId);
@@ -480,13 +487,18 @@ export function DirectOrderModal({
                     type="number"
                     min={0}
                     max={100}
-                    step="0.5"
+                    step="0.01"
                     value={discountPercent}
                     onChange={(e) =>
                       setDiscountPercent(Number.parseFloat(e.target.value) || 0)
                     }
                     className="w-full rounded-xl border border-[#dfdef0] bg-white px-3 py-2 text-sm tabular-nums text-navy-900 focus:border-lavender-500 focus:outline-none"
                   />
+                  {errors.discountPercent && (
+                    <p className="mt-1 text-xs text-rose-600">
+                      {errors.discountPercent}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-[#52536b]">
@@ -496,13 +508,18 @@ export function DirectOrderModal({
                     type="number"
                     min={0}
                     max={100}
-                    step="0.25"
+                    step="0.01"
                     value={taxRate}
                     onChange={(e) =>
                       setTaxRate(Number.parseFloat(e.target.value) || 0)
                     }
                     className="w-full rounded-xl border border-[#dfdef0] bg-white px-3 py-2 text-sm tabular-nums text-navy-900 focus:border-lavender-500 focus:outline-none"
                   />
+                  {errors.taxRate && (
+                    <p className="mt-1 text-xs text-rose-600">
+                      {errors.taxRate}
+                    </p>
+                  )}
                 </div>
               </div>
               <div>

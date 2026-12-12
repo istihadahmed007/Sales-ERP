@@ -1,3 +1,18 @@
+const ZERO_DECIMAL_CURRENCIES = new Set([
+  'BIF', 'CLP', 'DJF', 'GNF', 'ISK', 'JPY', 'KMF', 'KRW', 'PYG', 'RWF', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF',
+]);
+
+const THREE_DECIMAL_CURRENCIES = new Set([
+  'BHD', 'IQD', 'JOD', 'KWD', 'LYD', 'OMR', 'TND',
+]);
+
+export function getCurrencyFractionDigits(currency: string = 'USD'): number {
+  const code = (currency || 'USD').trim().toUpperCase();
+  if (ZERO_DECIMAL_CURRENCIES.has(code)) return 0;
+  if (THREE_DECIMAL_CURRENCIES.has(code)) return 3;
+  return 2;
+}
+
 export function normalizeEmail(email?: string | null): string | null {
   if (!email) return null;
   const cleaned = email.trim().toLowerCase();
@@ -34,9 +49,37 @@ export function getPhoneMatchVariants(
   return Array.from(variants);
 }
 
-export function roundCurrency(value: number): number {
-  const safe = Number.isFinite(value) ? value : 0;
-  return Math.round((safe + Number.EPSILON) * 100) / 100;
+/**
+ * Decimal-safe half-away-from-zero rounding (avoids IEEE-754 bugs like 1.005 -> 1.00).
+ */
+export function roundCurrency(value: number, currency: string = 'USD'): number {
+  if (!Number.isFinite(value)) return 0;
+  const digits = getCurrencyFractionDigits(currency);
+  const sign = value < 0 ? -1 : 1;
+  const abs = Math.abs(value);
+  const scaled = Number(`${abs}e${digits}`);
+  const rounded = Math.round(scaled) / 10 ** digits;
+  const result = sign * rounded;
+  return Object.is(result, -0) ? 0 : result;
+}
+
+export function isValidISODate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+export function sanitizeFilename(filename: string, fallback = 'document.pdf'): string {
+  const cleaned = filename
+    .replace(/[\r\n"\\/]/g, '-')
+    .replace(/[^\x20-\x7E]/g, '')
+    .trim();
+  return cleaned || fallback;
 }
 
 export function todayISOInTimezone(
@@ -62,9 +105,12 @@ export function todayISOInTimezone(
 }
 
 export function addDaysISO(baseDateISO: string, days: number): string {
-  const [y, m, d] = baseDateISO.slice(0, 10).split('-').map(Number);
-  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
-  dt.setUTCDate(dt.getUTCDate() + days);
+  const safeBase = isValidISODate(baseDateISO.slice(0, 10))
+    ? baseDateISO.slice(0, 10)
+    : todayISOInTimezone('UTC');
+  const [y, m, d] = safeBase.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() + (Number.isFinite(days) ? Math.trunc(days) : 0));
   return dt.toISOString().slice(0, 10);
 }
 
@@ -96,15 +142,17 @@ export function formatMoneyWithCurrency(
   currency: string = 'USD',
 ): string {
   const safe = Number.isFinite(amount) ? amount : 0;
+  const code = (currency || 'USD').trim().toUpperCase();
+  const digits = getCurrencyFractionDigits(code);
   try {
     return new Intl.NumberFormat('en-US', {
       style: 'currency',
-      currency: currency || 'USD',
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
+      currency: code,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
     }).format(safe);
   } catch {
-    return `${currency || 'USD'} ${safe.toFixed(2)}`;
+    return `${code} ${safe.toFixed(digits)}`;
   }
 }
 

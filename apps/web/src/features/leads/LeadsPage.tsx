@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
@@ -60,6 +60,21 @@ export function LeadsPage() {
     customerId: string;
     leadId: string;
   } | null>(null);
+
+  const paramLeadId = searchParams.get('leadId');
+  const paramNew = searchParams.get('new');
+  useEffect(() => {
+    if (paramLeadId) {
+      setSelectedLeadId(paramLeadId);
+    }
+  }, [paramLeadId]);
+
+  useEffect(() => {
+    if (paramNew === '1') {
+      setEditingLead(null);
+      setFormOpen(true);
+    }
+  }, [paramNew]);
 
   const today = todayISO(new Date(), timezone);
   const stalledThreshold = db.settings.automation.stalledOpportunityDays;

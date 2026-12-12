@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import { Prisma } from '@prisma/client';
 import type {
   AutomationAlert,
   AutomationConfig,
@@ -16,6 +17,7 @@ import { Job, Queue, Worker } from 'bullmq';
 import {
   diffDaysBetween,
   formatMoneyWithCurrency,
+  normalizeEmail,
   todayISOInTimezone,
 } from '../../common/utils/normalization.util';
 import type { CompanyContext } from '../auth/auth.types';
@@ -62,29 +64,43 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
   onModuleInit(): void {
     const redisUrl = this.configService.get<string>('REDIS_URL');
     if (!redisUrl) return;
+    const enableWorkers =
+      this.configService.get<string>('ENABLE_WORKERS') !== 'false';
     try {
-      const opts = buildRedisConnectionOptions(redisUrl);
+      const queueOpts = buildRedisConnectionOptions(redisUrl, {
+        lazyConnect: false,
+        enableOfflineQueue: true,
+      });
       this.queue = new Queue<AutomationQueuePayload>(AUTOMATION_QUEUE, {
-        connection: opts,
-      });
-      this.worker = new Worker<AutomationQueuePayload>(
-        AUTOMATION_QUEUE,
-        async (job: Job<AutomationQueuePayload>) => {
-          await this.executeAutomationJob(job.data);
+        connection: queueOpts,
+        defaultJobOptions: {
+          removeOnComplete: 200,
+          removeOnFail: 200,
         },
-        {
-          connection: {
-            ...opts,
-            lazyConnect: false,
-            enableOfflineQueue: true,
+      });
+      this.queue.on('error', (err) => {
+        this.logger.warn(`Automation BullMQ queue error: ${err.message}`);
+      });
+
+      if (enableWorkers) {
+        this.worker = new Worker<AutomationQueuePayload>(
+          AUTOMATION_QUEUE,
+          async (job: Job<AutomationQueuePayload>) => {
+            await this.executeAutomationJob(job.data);
           },
-        },
-      );
-      this.worker.on('failed', (job, err) => {
-        this.logger.warn(
-          `Automation job ${job?.id ?? 'unknown'} failed: ${err.message}`,
+          {
+            connection: queueOpts,
+          },
         );
-      });
+        this.worker.on('failed', (job, err) => {
+          this.logger.warn(
+            `Automation job ${job?.id ?? 'unknown'} failed: ${err.message}`,
+          );
+        });
+        this.worker.on('error', (err) => {
+          this.logger.warn(`Automation BullMQ worker error: ${err.message}`);
+        });
+      }
     } catch (err) {
       this.logger.warn(
         `Automation BullMQ setup skipped: ${err instanceof Error ? err.message : String(err)}`,
@@ -93,8 +109,12 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
-    if (this.worker) await this.worker.close();
-    if (this.queue) await this.queue.close();
+    if (this.worker) {
+      await this.worker.close().catch(() => undefined);
+    }
+    if (this.queue) {
+      await this.queue.close().catch(() => undefined);
+    }
   }
 
   async getConfig(companyId: string): Promise<AutomationConfig> {
@@ -136,6 +156,9 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         );
       }
       autoSendApproved = true;
+    } else if (input.autoSendCustomerEmailsApproved === false) {
+      // Revoking consent automatically turns off all per-rule auto-emails
+      autoSendApproved = false;
     } else if (wantsAnyAutoEmail && !autoSendApproved) {
       throw new BadRequestException(
         'Enable and confirm automatic customer email permission before activating per-rule auto-emails.',
@@ -327,7 +350,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
 
       if (cfgRow.enableNewLeadNotification && lead.status === 'New') {
         const ageDays = diffDaysBetween(
-          lead.createdAt.toISOString().slice(0, 10),
+          todayISOInTimezone(company.timezone, lead.createdAt),
           today,
         );
         if (ageDays <= 1) {
@@ -396,7 +419,10 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       if (cfgRow.enableStalledOpportunityAlert) {
         const stalledDays = Math.max(
           0,
-          diffDaysBetween(lead.lastActivityAt.toISOString().slice(0, 10), today),
+          diffDaysBetween(
+            todayISOInTimezone(company.timezone, lead.lastActivityAt),
+            today,
+          ),
         );
         if (stalledDays >= cfgRow.stalledOpportunityDays) {
           alerts.push({
@@ -418,12 +444,12 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
 
     // Quote follow-ups & high discount alerts
     for (const quote of quotes) {
-      if (quote.status !== 'Sent') continue;
+      if (quote.status === 'Rejected' || quote.status === 'Expired') continue;
       const customer = customerMap.get(quote.customerId);
       const customerLabel =
         customer?.companyName || customer?.name || 'Customer';
 
-      if (cfgRow.enableQuoteFollowUpAlert) {
+      if (quote.status === 'Sent' && cfgRow.enableQuoteFollowUpAlert) {
         const daysSinceIssue = diffDaysBetween(quote.issueDate, today);
         if (daysSinceIssue >= cfgRow.quoteFollowUpDays) {
           alerts.push({
@@ -583,26 +609,28 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
       dedupeKey: string;
     },
   ): Promise<void> {
-    const existing = await this.prisma.automationJob.findUnique({
-      where: {
-        companyId_dedupeKey: { companyId, dedupeKey: payload.dedupeKey },
-      },
-    });
-    if (existing) {
-      return; // Duplicate prevention
+    let jobRecord;
+    try {
+      jobRecord = await this.prisma.automationJob.create({
+        data: {
+          companyId,
+          ruleKey: payload.ruleKey,
+          dedupeKey: payload.dedupeKey,
+          entityType: payload.entityType,
+          entityId: payload.entityId,
+          status: 'PENDING',
+          payloadJson: payload as never,
+        },
+      });
+    } catch (err) {
+      if (
+        err instanceof Prisma.PrismaClientKnownRequestError &&
+        err.code === 'P2002'
+      ) {
+        return; // Idempotent duplicate prevention on unique (companyId, dedupeKey)
+      }
+      throw err;
     }
-
-    const jobRecord = await this.prisma.automationJob.create({
-      data: {
-        companyId,
-        ruleKey: payload.ruleKey,
-        dedupeKey: payload.dedupeKey,
-        entityType: payload.entityType,
-        entityId: payload.entityId,
-        status: 'PENDING',
-        payloadJson: payload as never,
-      },
-    });
 
     const fullPayload: AutomationQueuePayload = {
       ...payload,
@@ -613,56 +641,118 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
     if (this.queue) {
       try {
         const bullJob = await this.queue.add(payload.ruleKey, fullPayload, {
-          jobId: `${companyId}:${payload.dedupeKey}`.replace(/:/g, '_'),
+          jobId: `${companyId}_${payload.dedupeKey}`.replace(/[^a-zA-Z0-9_-]/g, '_'),
           attempts: 3,
           backoff: { type: 'exponential', delay: 5000 },
+          removeOnComplete: 200,
+          removeOnFail: 200,
         });
         await this.prisma.automationJob.update({
           where: { id: jobRecord.id },
           data: { bullmqJobId: String(bullJob.id ?? '') },
         });
         return;
-      } catch {
-        // Fallback to direct synchronous execution if Redis is temporarily unavailable
+      } catch (err) {
+        this.logger.warn(
+          `BullMQ enqueue fallback for ${payload.dedupeKey}: ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
     }
 
     await this.executeAutomationJob(fullPayload);
   }
 
-  async executeAutomationJob(payload: AutomationQueuePayload): Promise<void> {
-    const jobRow = await this.prisma.automationJob.findUnique({
-      where: { id: payload.jobId },
-    });
-    if (!jobRow || jobRow.status === 'COMPLETED') return;
+  private async checkLiveRecipientUnsubscribed(
+    payload: AutomationQueuePayload,
+  ): Promise<boolean> {
+    if (payload.marketingOptIn === false || Boolean(payload.unsubscribedAt)) {
+      return true;
+    }
+    const emailNorm = normalizeEmail(payload.recipientEmail);
+    const [contact, customer, lead, byEmail] = await Promise.all([
+      payload.contactId
+        ? this.prisma.contact.findFirst({
+            where: { id: payload.contactId, companyId: payload.companyId },
+            select: { marketingOptIn: true, unsubscribedAt: true },
+          })
+        : Promise.resolve(null),
+      payload.customerId
+        ? this.prisma.customer.findFirst({
+            where: { id: payload.customerId, companyId: payload.companyId },
+            select: { marketingOptIn: true, unsubscribedAt: true },
+          })
+        : Promise.resolve(null),
+      payload.leadId
+        ? this.prisma.lead.findFirst({
+            where: { id: payload.leadId, companyId: payload.companyId },
+            select: { marketingOptIn: true, unsubscribedAt: true },
+          })
+        : Promise.resolve(null),
+      emailNorm
+        ? this.prisma.contact.findFirst({
+            where: {
+              companyId: payload.companyId,
+              emailNormalized: emailNorm,
+              OR: [{ marketingOptIn: false }, { unsubscribedAt: { not: null } }],
+            },
+            select: { id: true },
+          })
+        : Promise.resolve(null),
+    ]);
 
-    await this.prisma.automationJob.update({
-      where: { id: jobRow.id },
+    return Boolean(
+      (contact && (!contact.marketingOptIn || contact.unsubscribedAt)) ||
+        (customer && (!customer.marketingOptIn || customer.unsubscribedAt)) ||
+        (lead && (!lead.marketingOptIn || lead.unsubscribedAt)) ||
+        byEmail,
+    );
+  }
+
+  async executeAutomationJob(payload: AutomationQueuePayload): Promise<void> {
+    // Atomic claim: prevents concurrent execution & duplicate automated emails
+    const claimed = await this.prisma.automationJob.updateMany({
+      where: {
+        id: payload.jobId,
+        status: { in: ['PENDING', 'FAILED'] },
+      },
       data: {
         status: 'RUNNING',
         attempts: { increment: 1 },
       },
     });
+    if (claimed.count === 0) return;
+
+    const jobRow = await this.prisma.automationJob.findUnique({
+      where: { id: payload.jobId },
+    });
+    if (!jobRow) return;
 
     try {
       const cfg = await this.getConfig(payload.companyId);
 
-      // Always record in-app execution log for operational visibility
-      await this.prisma.automationExecutionLog.create({
-        data: {
-          companyId: payload.companyId,
-          jobId: jobRow.id,
-          ruleKey: payload.ruleKey,
-          entityType: payload.entityType,
-          entityId: payload.entityId,
-          actionType: 'IN_APP_ALERT',
-          status: 'SUCCEEDED',
-          message: `${payload.title}: ${payload.description}`,
-        },
-      });
+      // Record in-app execution log once (avoid duplicate IN_APP_ALERT entries on retry)
+      if (jobRow.attempts <= 1) {
+        await this.prisma.automationExecutionLog.create({
+          data: {
+            companyId: payload.companyId,
+            jobId: jobRow.id,
+            ruleKey: payload.ruleKey,
+            entityType: payload.entityType,
+            entityId: payload.entityId,
+            actionType: 'IN_APP_ALERT',
+            status: 'SUCCEEDED',
+            message: `${payload.title}: ${payload.description}`,
+          },
+        });
+      }
 
-      // Handle optional outbound customer email with explicit approval + consent gates
+      // Handle optional outbound customer email with explicit approval + live consent gates
       if (payload.autoEmailEnabled && payload.recipientEmail) {
+        const isMarketingRule = payload.ruleKey !== 'payment_confirmation';
+        const unsubscribed = isMarketingRule
+          ? await this.checkLiveRecipientUnsubscribed(payload)
+          : false;
+
         if (!cfg.autoSendCustomerEmailsApproved) {
           await this.prisma.automationExecutionLog.create({
             data: {
@@ -676,10 +766,7 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
               message: `Skipped auto-email to ${payload.recipientEmail}: explicit customer auto-email approval is not granted.`,
             },
           });
-        } else if (
-          payload.marketingOptIn === false ||
-          Boolean(payload.unsubscribedAt)
-        ) {
+        } else if (unsubscribed) {
           await this.prisma.automationExecutionLog.create({
             data: {
               companyId: payload.companyId,
@@ -693,51 +780,64 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
             },
           });
         } else {
-          const tpl = payload.templateKey
-            ? await this.prisma.emailTemplate.findUnique({
-                where: {
-                  companyId_key: {
-                    companyId: payload.companyId,
-                    key: payload.templateKey,
-                  },
-                },
-              })
-            : null;
-
-          const sent = await this.emailService.sendOrScheduleEmail(
-            payload.companyId,
-            {
-              toEmail: payload.recipientEmail,
-              subject: tpl?.subject ?? payload.title,
-              bodyText: tpl?.bodyText ?? payload.description,
-              bodyHtml: tpl?.bodyHtml,
-              templateId: tpl?.id,
-              contactId: payload.contactId ?? undefined,
-              customerId: payload.customerId ?? undefined,
-              leadId: payload.leadId ?? undefined,
-              quoteId: payload.quoteId ?? undefined,
-              invoiceId: payload.invoiceId ?? undefined,
-              attachmentType: payload.attachmentType ?? 'NONE',
-              automationJobId: jobRow.id,
-              isMarketing: payload.ruleKey !== 'payment_confirmation',
-            },
-          );
-
-          await this.prisma.automationExecutionLog.create({
-            data: {
+          // Ensure we never send a duplicate email for the same automationJobId
+          const alreadySent = await this.prisma.emailMessage.findFirst({
+            where: {
               companyId: payload.companyId,
-              jobId: jobRow.id,
-              ruleKey: payload.ruleKey,
-              entityType: payload.entityType,
-              entityId: payload.entityId,
-              actionType: sent.status === 'SENT' ? 'EMAIL_SENT' : 'FAILED',
-              status: sent.status === 'SENT' ? 'SUCCEEDED' : 'FAILED',
-              message:
-                sent.status === 'SENT'
-                  ? `Automated email sent to ${payload.recipientEmail} (${sent.providerMessageId}).`
-                  : `Automated email failed for ${payload.recipientEmail}: ${sent.lastError ?? 'Unknown error'}.`,
+              automationJobId: jobRow.id,
+              status: 'SENT',
             },
           });
+          if (!alreadySent) {
+            const tpl = payload.templateKey
+              ? await this.prisma.emailTemplate.findUnique({
+                  where: {
+                    companyId_key: {
+                      companyId: payload.companyId,
+                      key: payload.templateKey,
+                    },
+                  },
+                })
+              : null;
+
+            const sent = await this.emailService.sendOrScheduleEmail(
+              payload.companyId,
+              {
+                toEmail: payload.recipientEmail,
+                subject: tpl?.subject ?? payload.title,
+                bodyText: tpl?.bodyText ?? payload.description,
+                bodyHtml: tpl?.bodyHtml,
+                templateId: tpl?.id,
+                contactId: payload.contactId ?? undefined,
+                customerId: payload.customerId ?? undefined,
+                leadId: payload.leadId ?? undefined,
+                quoteId: payload.quoteId ?? undefined,
+                invoiceId: payload.invoiceId ?? undefined,
+                attachmentType: payload.attachmentType ?? 'NONE',
+                automationJobId: jobRow.id,
+                isMarketing: isMarketingRule,
+              },
+            );
+
+            if (sent.status !== 'SENT') {
+              throw new Error(
+                `Automated email failed for ${payload.recipientEmail}: ${sent.lastError ?? 'Delivery failure'}`,
+              );
+            }
+
+            await this.prisma.automationExecutionLog.create({
+              data: {
+                companyId: payload.companyId,
+                jobId: jobRow.id,
+                ruleKey: payload.ruleKey,
+                entityType: payload.entityType,
+                entityId: payload.entityId,
+                actionType: 'EMAIL_SENT',
+                status: 'SUCCEEDED',
+                message: `Automated email sent to ${payload.recipientEmail} (${sent.providerMessageId}).`,
+              },
+            });
+          }
         }
       }
 
@@ -746,19 +846,20 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
         data: {
           status: 'COMPLETED',
           processedAt: new Date(),
+          nextRetryAt: null,
           lastError: null,
         },
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Automation job failed';
-      const attempts = jobRow.attempts + 1;
+      const attempts = jobRow.attempts;
       await this.prisma.automationJob.update({
         where: { id: jobRow.id },
         data: {
           status: 'FAILED',
           lastError: msg,
           nextRetryAt:
-            attempts < jobRow.maxAttempts
+            !this.queue && attempts < jobRow.maxAttempts
               ? new Date(Date.now() + attempts * 60_000)
               : null,
         },
@@ -921,30 +1022,43 @@ export class AutomationService implements OnModuleInit, OnModuleDestroy {
   @Cron(CronExpression.EVERY_5_MINUTES)
   async scheduledAutomationSweep(): Promise<void> {
     if (!this.prisma.isConfigured()) return;
+    if (this.configService.get<string>('ENABLE_SCHEDULER') === 'false') return;
     try {
       const companies = await this.prisma.company.findMany({
         select: { id: true },
       });
       for (const company of companies) {
-        await this.runCompanyAutomationCycle(company.id);
+        try {
+          await this.runCompanyAutomationCycle(company.id);
+        } catch (companyErr) {
+          this.logger.warn(
+            `Automation cycle failed for company ${company.id}: ${companyErr instanceof Error ? companyErr.message : String(companyErr)}`,
+          );
+        }
       }
 
-      // Retry eligible failed jobs whose backoff window elapsed
-      const retryDue = await this.prisma.automationJob.findMany({
-        where: {
-          status: 'FAILED',
-          nextRetryAt: { lte: new Date() },
-        },
-        take: 25,
-      });
-      for (const job of retryDue) {
-        if (job.attempts >= job.maxAttempts) continue;
-        const payload = job.payloadJson as unknown as AutomationQueuePayload;
-        await this.executeAutomationJob({
-          ...payload,
-          companyId: job.companyId,
-          jobId: job.id,
-        }).catch(() => undefined);
+      // Only run DB fallback retry loop when BullMQ queue is not handling retries
+      if (!this.queue) {
+        const retryDue = await this.prisma.automationJob.findMany({
+          where: {
+            status: 'FAILED',
+            nextRetryAt: { lte: new Date() },
+          },
+          take: 25,
+        });
+        for (const job of retryDue) {
+          if (job.attempts >= job.maxAttempts) continue;
+          const payload = job.payloadJson as unknown as AutomationQueuePayload;
+          await this.executeAutomationJob({
+            ...payload,
+            companyId: job.companyId,
+            jobId: job.id,
+          }).catch((retryErr) => {
+            this.logger.warn(
+              `Automation retry failed for job ${job.id}: ${retryErr instanceof Error ? retryErr.message : String(retryErr)}`,
+            );
+          });
+        }
       }
     } catch (err) {
       this.logger.warn(

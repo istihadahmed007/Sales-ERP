@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import {
   AlertTriangle,
@@ -32,12 +32,32 @@ export function InventoryPage() {
     return db.products.find((p) => p.id === prodId)?.sku ?? '';
   }, [db.products, searchParams]);
 
+  const paramProductId = searchParams.get('productId');
+  const paramFilter = searchParams.get('filter');
+
   const [tab, setTab] = useState<'catalog' | 'history'>('catalog');
   const [query, setQuery] = useState(initialProdSku);
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [healthFilter, setHealthFilter] = useState<'ALL' | 'low' | 'out' | 'ok'>(
-    searchParams.get('filter') === 'low' ? 'low' : 'ALL',
+    paramFilter === 'low' ? 'low' : 'ALL',
   );
+
+  useEffect(() => {
+    if (paramProductId) {
+      const sku = db.products.find((p) => p.id === paramProductId)?.sku;
+      if (sku) {
+        setQuery(sku);
+        setTab('catalog');
+      }
+    }
+  }, [paramProductId, db.products]);
+
+  useEffect(() => {
+    if (paramFilter === 'low') {
+      setHealthFilter('low');
+      setTab('catalog');
+    }
+  }, [paramFilter]);
 
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
@@ -57,11 +77,17 @@ export function InventoryPage() {
     [db.products],
   );
   const totalInventoryCostValue = useMemo(
-    () => db.products.reduce((s, p) => s + p.stockQuantity * p.cost, 0),
+    () =>
+      db.products
+        .filter((p) => p.active)
+        .reduce((s, p) => s + p.stockQuantity * p.cost, 0),
     [db.products],
   );
   const totalInventoryRetailValue = useMemo(
-    () => db.products.reduce((s, p) => s + p.stockQuantity * p.unitPrice, 0),
+    () =>
+      db.products
+        .filter((p) => p.active)
+        .reduce((s, p) => s + p.stockQuantity * p.unitPrice, 0),
     [db.products],
   );
 
@@ -70,7 +96,7 @@ export function InventoryPage() {
     return db.products.filter((p) => {
       if (categoryFilter !== 'ALL' && p.category !== categoryFilter) return false;
       if (healthFilter === 'low' && !isProductLowStock(p)) return false;
-      if (healthFilter === 'out' && p.stockQuantity > 0) return false;
+      if (healthFilter === 'out' && (!p.active || p.stockQuantity > 0)) return false;
       if (
         healthFilter === 'ok' &&
         (p.stockQuantity <= p.reorderLevel || !p.active)

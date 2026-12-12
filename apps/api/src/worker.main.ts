@@ -3,9 +3,9 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { PrismaClient } from '@prisma/client';
 import { AppModule } from './app.module';
 import { validateEnv } from './config/env.validation';
+import { PrismaService } from './modules/prisma/prisma.service';
 import { createSystemHealthWorker } from './workers/system-health.processor';
 
 function loadLocalEnv(): void {
@@ -41,12 +41,14 @@ async function bootstrapWorker(): Promise<void> {
     process.exit(1);
   }
 
-  const prisma = new PrismaClient();
-  await prisma.$connect();
+  // Dedicated worker process always enables workers & scheduler unless explicitly disabled
+  process.env.ENABLE_WORKERS = process.env.ENABLE_WORKERS ?? 'true';
+  process.env.ENABLE_SCHEDULER = process.env.ENABLE_SCHEDULER ?? 'true';
 
   const appContext = await NestFactory.createApplicationContext(AppModule, {
     logger: ['log', 'warn', 'error'],
   });
+  const prisma = appContext.get(PrismaService);
 
   const healthWorker = createSystemHealthWorker(env.REDIS_URL, prisma);
   logger.log(
@@ -57,7 +59,6 @@ async function bootstrapWorker(): Promise<void> {
     logger.log('Shutting down worker gracefully...');
     await healthWorker.close();
     await appContext.close();
-    await prisma.$disconnect();
     process.exit(0);
   };
 

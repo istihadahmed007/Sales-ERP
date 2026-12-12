@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ChangeEvent,
   type FormEvent,
@@ -172,12 +173,20 @@ export function ContactsPage() {
     [accessToken, activeCompanyId, pushToast],
   );
 
+  const paramContactId = searchParams.get('contactId');
+  const lastOpenedParamRef = useRef<string | null>(null);
+
   useEffect(() => {
-    const paramId = searchParams.get('contactId');
-    if (paramId && accessToken && activeCompanyId) {
-      void openHistory(paramId);
+    if (
+      paramContactId &&
+      accessToken &&
+      activeCompanyId &&
+      lastOpenedParamRef.current !== paramContactId
+    ) {
+      lastOpenedParamRef.current = paramContactId;
+      void openHistory(paramContactId);
     }
-  }, [searchParams, accessToken, activeCompanyId, openHistory]);
+  }, [paramContactId, accessToken, activeCompanyId, openHistory]);
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
@@ -375,6 +384,7 @@ export function ContactsPage() {
           <option value="MANUAL">Manual</option>
           <option value="GOOGLE_CONTACTS">Google Contacts</option>
           <option value="CSV_IMPORT">CSV Import</option>
+          <option value="CRM_MIGRATION">CRM Migration</option>
         </select>
         <span className="text-xs text-slate-500 tabular-nums">
           {filtered.length} contact{filtered.length === 1 ? '' : 's'}
@@ -531,7 +541,24 @@ export function ContactsPage() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => void deleteContact(c.id)}
+                          onClick={() => {
+                            if (
+                              typeof window !== 'undefined' &&
+                              !window.confirm(
+                                `Delete contact "${c.fullName}"? Linked customers and leads will remain.`,
+                              )
+                            ) {
+                              return;
+                            }
+                            void deleteContact(c.id).catch((err) => {
+                              pushToast({
+                                type: 'error',
+                                title: 'Could not delete contact',
+                                description:
+                                  err instanceof Error ? err.message : undefined,
+                              });
+                            });
+                          }}
                           title="Delete contact"
                           className="rounded-lg border border-[#e8e7f5] p-1.5 text-rose-600 hover:bg-rose-50"
                         >

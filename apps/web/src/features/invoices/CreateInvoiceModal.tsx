@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PaymentTerms } from '@salesflow/shared-types';
 import { Modal } from '@/components/ui/Modal';
 import { useErp } from '@/features/store/useErp';
@@ -51,9 +51,16 @@ export function CreateInvoiceModal({
   const [notes, setNotes] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+
     const today = todayISO(undefined, timezone);
     const chosenId =
       initialOrderId &&

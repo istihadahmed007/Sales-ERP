@@ -126,11 +126,14 @@ export function DashboardPage() {
       string,
       { label: string; orders: number; collected: number }
     >();
-    const base = new Date();
+    const [baseYear, baseMonth] = today.split('-').map(Number);
     for (let i = 5; i >= 0; i -= 1) {
-      const dt = new Date(base.getFullYear(), base.getMonth() - i, 1);
-      const key = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
-      const label = dt.toLocaleDateString('en-US', { month: 'short' });
+      const dt = new Date(Date.UTC(baseYear, (baseMonth || 1) - 1 - i, 1));
+      const key = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
+      const label = dt.toLocaleDateString('en-US', {
+        month: 'short',
+        timeZone: 'UTC',
+      });
       buckets.set(key, { label, orders: 0, collected: 0 });
     }
 

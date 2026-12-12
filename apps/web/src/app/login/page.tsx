@@ -1,8 +1,10 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import { AlertCircle, CheckCircle2, Lock, Mail } from 'lucide-react';
+import { useErp } from '@/features/store/useErp';
+import { sanitizeRedirectPath } from '@/lib/supabase/auth-redirect';
 import {
   createClient,
   isSupabaseConfiguredInBrowser,
@@ -10,6 +12,7 @@ import {
 
 export default function LoginPage() {
   const router = useRouter();
+  const { syncSession } = useErp();
   const [mode, setMode] = useState<'signin' | 'signup' | 'reset'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -17,8 +20,33 @@ export default function LoginPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+  const [nextPath, setNextPath] = useState('/');
 
   const configured = isSupabaseConfiguredInBrowser();
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const safeNext = sanitizeRedirectPath(params.get('next'), '/');
+    setNextPath(safeNext);
+    const callbackErr = params.get('error');
+    if (callbackErr) {
+      setError(callbackErr);
+    }
+  }, []);
+
+  const finalizeAuthenticatedSession = async (
+    session: Parameters<typeof syncSession>[0],
+  ) => {
+    const boot = await syncSession(session);
+    if (!boot) {
+      throw new Error(
+        'Signed in, but failed to initialize your SalesFlow ERP workspace. Please try again.',
+      );
+    }
+    router.replace(nextPath);
+    router.refresh();
+  };
 
   const handleEmailAuth = async (e: FormEvent) => {
     e.preventDefault();
@@ -37,7 +65,9 @@ export default function LoginPage() {
       if (mode === 'reset') {
         const { error: resetErr } = await supabase.auth.resetPasswordForEmail(
           email.trim(),
-          { redirectTo: `${window.location.origin}/auth/callback` },
+          {
+            redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent('/auth/reset-password')}`,
+          },
         );
         if (resetErr) throw resetErr;
         setInfo(
@@ -47,18 +77,20 @@ export default function LoginPage() {
       }
 
       if (mode === 'signup') {
+        if (password.length < 8) {
+          throw new Error('Password must be at least 8 characters long.');
+        }
         const { data, error: signUpErr } = await supabase.auth.signUp({
           email: email.trim(),
           password,
           options: {
             data: { full_name: fullName.trim() || email.split('@')[0] },
-            emailRedirectTo: `${window.location.origin}/auth/callback`,
+            emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(nextPath)}`,
           },
         });
         if (signUpErr) throw signUpErr;
         if (data.session) {
-          router.replace('/');
-          router.refresh();
+          await finalizeAuthenticatedSession(data.session);
           return;
         }
         setInfo(
@@ -67,13 +99,17 @@ export default function LoginPage() {
         return;
       }
 
-      const { error: signInErr } = await supabase.auth.signInWithPassword({
+      const { data, error: signInErr } = await supabase.auth.signInWithPassword({
         email: email.trim(),
         password,
       });
       if (signInErr) throw signInErr;
-      router.replace('/');
-      router.refresh();
+      if (!data.session) {
+        throw new Error(
+          'Sign-in succeeded without an active session. Please verify your email or try again.',
+        );
+      }
+      await finalizeAuthenticatedSession(data.session);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Authentication failed.',
@@ -98,7 +134,7 @@ export default function LoginPage() {
       const { error: oauthErr } = await supabase.auth.signInWithOAuth({
         provider: 'google',
         options: {
-          redirectTo: `${window.location.origin}/auth/callback`,
+          redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(nextPath)}`,
         },
       });
       if (oauthErr) throw oauthErr;

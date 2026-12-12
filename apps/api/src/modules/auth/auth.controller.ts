@@ -5,6 +5,7 @@ import {
   Get,
   Headers,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   UseGuards,
@@ -124,7 +125,7 @@ export class AuthController {
   @Roles('Owner', 'Admin')
   async updateMemberRole(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('membershipId') membershipId: string,
+    @Param('membershipId', ParseUUIDPipe) membershipId: string,
     @Body() body: UpdateMemberRoleDto,
   ) {
     return this.authService.updateMemberRole(ctx, membershipId, body.roleName);
@@ -135,7 +136,7 @@ export class AuthController {
   @Roles('Owner', 'Admin')
   async removeMember(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('membershipId') membershipId: string,
+    @Param('membershipId', ParseUUIDPipe) membershipId: string,
   ) {
     return this.authService.removeMember(ctx, membershipId);
   }

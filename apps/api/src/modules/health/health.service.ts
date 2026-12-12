@@ -17,7 +17,10 @@ import { PrismaService } from '../prisma/prisma.service';
 
 export const SYSTEM_HEALTH_QUEUE = 'system-health';
 
-export function buildRedisConnectionOptions(redisUrl: string) {
+export function buildRedisConnectionOptions(
+  redisUrl: string,
+  options?: { enableOfflineQueue?: boolean; lazyConnect?: boolean },
+) {
   const parsed = new URL(redisUrl);
   const useTls = parsed.protocol === 'rediss:';
   return {
@@ -25,13 +28,14 @@ export function buildRedisConnectionOptions(redisUrl: string) {
     port: Number(parsed.port || (useTls ? 6380 : 6379)),
     username: parsed.username ? decodeURIComponent(parsed.username) : undefined,
     password: parsed.password ? decodeURIComponent(parsed.password) : undefined,
-    db: parsed.pathname && parsed.pathname.length > 1
-      ? Number(parsed.pathname.slice(1)) || 0
-      : 0,
+    db:
+      parsed.pathname && parsed.pathname.length > 1
+        ? Number(parsed.pathname.slice(1)) || 0
+        : 0,
     ...(useTls ? { tls: {} } : {}),
     maxRetriesPerRequest: null as null,
-    lazyConnect: true,
-    enableOfflineQueue: false,
+    lazyConnect: options?.lazyConnect ?? true,
+    enableOfflineQueue: options?.enableOfflineQueue ?? true,
   };
 }
 
@@ -55,19 +59,30 @@ export class HealthService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    const opts = buildRedisConnectionOptions(redisUrl);
-    this.redisClient = new Redis(opts);
+    const pingOpts = buildRedisConnectionOptions(redisUrl, {
+      lazyConnect: true,
+      enableOfflineQueue: false,
+    });
+    this.redisClient = new Redis(pingOpts);
     this.redisClient.on('error', (err) => {
-      this.logger.warn(`Redis connection error: ${err.message}`);
+      this.logger.warn(`Redis health client error: ${err.message}`);
+    });
+
+    const queueOpts = buildRedisConnectionOptions(redisUrl, {
+      lazyConnect: false,
+      enableOfflineQueue: true,
     });
     this.healthQueue = new Queue(SYSTEM_HEALTH_QUEUE, {
-      connection: opts,
+      connection: queueOpts,
+    });
+    this.healthQueue.on('error', (err) => {
+      this.logger.warn(`Health BullMQ queue error: ${err.message}`);
     });
   }
 
   async onModuleDestroy(): Promise<void> {
     if (this.healthQueue) {
-      await this.healthQueue.close();
+      await this.healthQueue.close().catch(() => undefined);
     }
     if (this.redisClient) {
       await this.redisClient.quit().catch(() => {
@@ -85,6 +100,7 @@ export class HealthService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
+    const isProd = this.configService.get<string>('NODE_ENV') === 'production';
     const start = performance.now();
     try {
       if (this.redisClient.status === 'wait') {
@@ -94,23 +110,34 @@ export class HealthService implements OnModuleInit, OnModuleDestroy {
       return {
         status: pong === 'PONG' ? 'up' : 'down',
         latencyMs: Math.round(performance.now() - start),
-        detail: pong === 'PONG' ? 'Redis connection healthy.' : `Unexpected reply: ${pong}`,
+        detail:
+          pong === 'PONG'
+            ? 'Redis connection healthy.'
+            : isProd
+              ? 'Redis returned an unexpected health response.'
+              : `Unexpected reply: ${pong}`,
       };
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Redis ping failed';
+      this.logger.warn(`Redis health ping failed: ${msg}`);
       return {
         status: 'down',
         latencyMs: Math.round(performance.now() - start),
-        detail: msg,
+        detail: isProd ? 'Redis connection unavailable.' : msg,
       };
     }
   }
 
   async getHealth(): Promise<HealthStatusResponse> {
+    const isProd = this.configService.get<string>('NODE_ENV') === 'production';
     const [pgPing, redisHealth] = await Promise.all([
       this.prisma.ping(),
       this.checkRedis(),
     ]);
+
+    if (!pgPing.ok && this.prisma.isConfigured()) {
+      this.logger.warn(`PostgreSQL health ping failed: ${pgPing.detail}`);
+    }
 
     const postgresHealth: DependencyHealth = {
       status: !this.prisma.isConfigured()
@@ -119,7 +146,10 @@ export class HealthService implements OnModuleInit, OnModuleDestroy {
           ? 'up'
           : 'down',
       latencyMs: pgPing.latencyMs,
-      detail: pgPing.detail,
+      detail:
+        !pgPing.ok && isProd && this.prisma.isConfigured()
+          ? 'PostgreSQL connection unavailable.'
+          : pgPing.detail,
     };
 
     const allHealthy =
@@ -129,7 +159,9 @@ export class HealthService implements OnModuleInit, OnModuleDestroy {
       status: allHealthy ? 'ok' : 'degraded',
       service: 'salesflow-api',
       version: '0.1.0',
-      environment: this.configService.get<string>('NODE_ENV') ?? 'development',
+      environment: isProd
+        ? 'production'
+        : (this.configService.get<string>('NODE_ENV') ?? 'development'),
       timestamp: new Date().toISOString(),
       dependencies: {
         postgres: postgresHealth,

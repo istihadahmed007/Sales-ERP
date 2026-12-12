@@ -6,12 +6,23 @@ const optionalNonEmptyString = z
   .optional()
   .transform((v) => (v && v.length > 0 ? v : undefined));
 
+const optionalPort = z.preprocess(
+  (v) => (v === '' || v === null || v === undefined ? undefined : v),
+  z.coerce.number().int().min(1).max(65535).optional(),
+);
+
+const defaultPort = (fallback: number) =>
+  z.preprocess(
+    (v) => (v === '' || v === null || v === undefined ? fallback : v),
+    z.coerce.number().int().min(1).max(65535),
+  );
+
 export const envSchema = z
   .object({
     NODE_ENV: z
       .enum(['development', 'test', 'production'])
       .default('development'),
-    API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+    API_PORT: defaultPort(4000),
     WEB_ORIGIN: z.string().trim().default('http://localhost:3000'),
     APP_URL: optionalNonEmptyString,
     API_URL: optionalNonEmptyString,
@@ -27,11 +38,16 @@ export const envSchema = z
     GOOGLE_CLIENT_SECRET: optionalNonEmptyString,
     GOOGLE_REDIRECT_URI: optionalNonEmptyString,
     SMTP_HOST: optionalNonEmptyString,
-    SMTP_PORT: z.coerce.number().int().min(1).max(65535).optional(),
+    SMTP_PORT: optionalPort,
     SMTP_SECURE: optionalNonEmptyString,
     SMTP_USER: optionalNonEmptyString,
     SMTP_PASS: optionalNonEmptyString,
     EMAIL_FROM: optionalNonEmptyString,
+    SMTP_FROM_NAME: optionalNonEmptyString,
+    ENABLE_WORKERS: optionalNonEmptyString,
+    ENABLE_SCHEDULER: optionalNonEmptyString,
+    ENABLE_SWAGGER: optionalNonEmptyString,
+    ALLOW_PRIVATE_SMTP: optionalNonEmptyString,
     LOG_LEVEL: z
       .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
       .default('info'),
@@ -44,6 +60,13 @@ export const envSchema = z
         message: 'DATABASE_URL must start with postgresql:// or postgres://',
       });
     }
+    if (env.DIRECT_URL && !/^postgres(ql)?:\/\//i.test(env.DIRECT_URL)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['DIRECT_URL'],
+        message: 'DIRECT_URL must start with postgresql:// or postgres://',
+      });
+    }
     if (env.REDIS_URL && !/^rediss?:\/\//i.test(env.REDIS_URL)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -51,12 +74,15 @@ export const envSchema = z
         message: 'REDIS_URL must start with redis:// or rediss://',
       });
     }
-    if (env.SUPABASE_URL && !/^https?:\/\//i.test(env.SUPABASE_URL)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['SUPABASE_URL'],
-        message: 'SUPABASE_URL must be a valid HTTP(S) URL',
-      });
+    for (const urlKey of ['SUPABASE_URL', 'APP_URL', 'API_URL'] as const) {
+      const val = env[urlKey];
+      if (val && !/^https?:\/\//i.test(val)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [urlKey],
+          message: `${urlKey} must be a valid HTTP(S) URL`,
+        });
+      }
     }
     if (env.NODE_ENV === 'production') {
       const required: Array<keyof typeof env> = [
@@ -65,6 +91,8 @@ export const envSchema = z
         'SUPABASE_URL',
         'SUPABASE_PUBLISHABLE_KEY',
         'INTEGRATION_ENCRYPTION_KEY',
+        'APP_URL',
+        'API_URL',
       ];
       for (const key of required) {
         if (!env[key]) {

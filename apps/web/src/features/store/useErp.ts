@@ -1,6 +1,7 @@
 'use client';
 
 import { createContext, useContext } from 'react';
+import type { Session } from '@supabase/supabase-js';
 import type {
   AuthSessionBootstrap,
   AutomationAlert,
@@ -138,6 +139,13 @@ export interface ErpContextValue {
 
   pushToast: (toast: Omit<ToastMessage, 'id'>) => void;
   dismissToast: (id: string) => void;
+  refreshAll: (
+    preferredCompanyId?: string | null,
+  ) => Promise<AuthSessionBootstrap | null>;
+  syncSession: (
+    session?: Session | null,
+    preferredCompanyId?: string | null,
+  ) => Promise<AuthSessionBootstrap | null>;
   refreshWorkspace: () => Promise<void>;
   switchCompany: (companyId: string) => Promise<void>;
   signOut: () => Promise<void>;
@@ -267,6 +275,7 @@ export interface ErpContextValue {
       method: PaymentMethod;
       reference: string;
       notes: string;
+      idempotencyKey?: string;
     },
   ) => Promise<{ ok: boolean; error?: string }>;
   downloadQuotePdf: (quoteId: string, quoteNumber: string) => Promise<void>;

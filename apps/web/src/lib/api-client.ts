@@ -21,10 +21,21 @@ export class ApiClientError extends Error {
 }
 
 export function getApiBaseUrl(): string {
-  return (
-    process.env.NEXT_PUBLIC_API_URL?.replace(/\/+$/, '') ||
-    'http://localhost:4000'
-  );
+  const configured = process.env.NEXT_PUBLIC_API_URL?.replace(/\/+$/, '');
+  if (configured) {
+    return configured;
+  }
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname;
+    if (
+      (host === 'localhost' || host === '127.0.0.1') &&
+      window.location.port === '3000'
+    ) {
+      return `${window.location.protocol}//${host}:4000`;
+    }
+    return window.location.origin;
+  }
+  return 'http://localhost:4000';
 }
 
 async function parseErrorResponse(res: Response): Promise<ApiClientError> {
@@ -66,11 +77,25 @@ export async function fetchPlatformHealth(
 }
 
 export async function triggerWorkerPing(
-  fetchImpl: typeof fetch = fetch,
+  options?: {
+    accessToken?: string;
+    companyId?: string | null;
+    fetchImpl?: typeof fetch;
+  },
 ): Promise<WorkerPingResponse> {
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (options?.accessToken) {
+    headers.Authorization = `Bearer ${options.accessToken}`;
+  }
+  if (options?.companyId) {
+    headers['X-Company-Id'] = options.companyId;
+  }
   const res = await fetchImpl(`${getApiBaseUrl()}/api/v1/health/worker-ping`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
   });
   if (!res.ok) {
     throw await parseErrorResponse(res);
@@ -85,6 +110,7 @@ export async function apiRequest<T>(
     body?: unknown;
     accessToken: string;
     companyId?: string | null;
+    idempotencyKey?: string;
     fetchImpl?: typeof fetch;
   },
 ): Promise<T> {
@@ -94,6 +120,9 @@ export async function apiRequest<T>(
   };
   if (options.companyId) {
     headers['X-Company-Id'] = options.companyId;
+  }
+  if (options.idempotencyKey) {
+    headers['Idempotency-Key'] = options.idempotencyKey;
   }
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';

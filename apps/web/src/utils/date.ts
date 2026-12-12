@@ -30,10 +30,11 @@ export function todayISO(
 }
 
 export function addDaysISO(baseDateISO: string, days: number): string {
-  const [y, m, d] = baseDateISO.split('-').map(Number);
-  const dt = new Date(y, (m || 1) - 1, d || 1);
-  dt.setDate(dt.getDate() + days);
-  return toDateInputValue(dt);
+  const [y, m, d] = baseDateISO.slice(0, 10).split('-').map(Number);
+  if (!y || !m || !d) return todayISO();
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  dt.setUTCDate(dt.getUTCDate() + (Number.isFinite(days) ? Math.trunc(days) : 0));
+  return dt.toISOString().slice(0, 10);
 }
 
 export function parseLocalDate(dateStr: string): Date {
@@ -44,11 +45,12 @@ export function parseLocalDate(dateStr: string): Date {
 }
 
 export function diffDaysBetween(fromDateStr: string, toDateStr: string): number {
-  const from = parseLocalDate(fromDateStr);
-  const to = parseLocalDate(toDateStr);
-  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return 0;
-  const msPerDay = 1000 * 60 * 60 * 24;
-  return Math.round((to.getTime() - from.getTime()) / msPerDay);
+  const [fy, fm, fd] = fromDateStr.slice(0, 10).split('-').map(Number);
+  const [ty, tm, td] = toDateStr.slice(0, 10).split('-').map(Number);
+  if (!fy || !fm || !fd || !ty || !tm || !td) return 0;
+  const from = Date.UTC(fy, fm - 1, fd);
+  const to = Date.UTC(ty, tm - 1, td);
+  return Math.round((to - from) / (1000 * 60 * 60 * 24));
 }
 
 export function isDateBefore(dateStr: string, referenceISO: string): boolean {

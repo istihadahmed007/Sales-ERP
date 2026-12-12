@@ -8,6 +8,9 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import type { AuthenticatedUser } from './auth.types';
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export type TokenVerifier = (token: string) => Promise<AuthenticatedUser>;
 
 @Injectable()
@@ -70,7 +73,7 @@ export class SupabaseAuthService {
         typeof payload.email === 'string'
           ? payload.email.trim().toLowerCase()
           : '';
-      if (!sub || !email) {
+      if (!sub || !UUID_RE.test(sub) || !email) {
         throw new UnauthorizedException(
           'Token is missing required user subject or email claim.',
         );
@@ -85,11 +88,16 @@ export class SupabaseAuthService {
         (typeof meta.name === 'string' && meta.name.trim()) ||
         email.split('@')[0];
 
+      const emailVerified =
+        payload.email_verified === true ||
+        meta.email_verified === true ||
+        Boolean(payload.email_confirmed_at);
+
       return {
         id: sub,
         email,
         fullName,
-        emailVerified: Boolean(payload.email_verified ?? true),
+        emailVerified,
       };
     } catch (jwksError) {
       // Fallback to Supabase Auth /user endpoint if key rotation or symmetric HS256 is active

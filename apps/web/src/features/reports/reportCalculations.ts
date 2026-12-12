@@ -55,17 +55,25 @@ export function buildSalesByProductReport(
     if (filter.rep !== 'ALL' && order.owner !== filter.rep) continue;
     if (!isWithinRange(order.orderDate, filter.fromDate, filter.toDate)) continue;
 
+    const discountMultiplier =
+      order.subtotal > 0
+        ? Math.max(0, (order.subtotal - order.discountAmount) / order.subtotal)
+        : Math.max(0, 1 - (order.discountPercent || 0) / 100);
+
     for (const item of order.lineItems) {
+      const discountedLineRevenue = roundCurrency(
+        item.lineTotal * discountMultiplier,
+      );
       const existing = aggMap.get(item.productId);
       if (existing) {
         existing.unitsSold += item.quantity;
-        existing.revenue = roundCurrency(existing.revenue + item.lineTotal);
+        existing.revenue = roundCurrency(existing.revenue + discountedLineRevenue);
       } else {
         aggMap.set(item.productId, {
           sku: item.sku,
           productName: item.productName,
           unitsSold: item.quantity,
-          revenue: roundCurrency(item.lineTotal),
+          revenue: discountedLineRevenue,
         });
       }
     }

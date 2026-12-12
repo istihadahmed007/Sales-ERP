@@ -1,7 +1,19 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
+import { sanitizeRedirectPath } from './auth-redirect';
 
-const PUBLIC_PATHS = ['/login', '/auth/callback', '/unsubscribe'];
+const PUBLIC_PATHS = ['/login', '/auth/callback', '/auth/reset-password', '/unsubscribe'];
+
+function redirectWithCookies(
+  targetUrl: URL,
+  sourceResponse: NextResponse,
+): NextResponse {
+  const redirectRes = NextResponse.redirect(targetUrl);
+  sourceResponse.cookies.getAll().forEach((cookie) => {
+    redirectRes.cookies.set(cookie);
+  });
+  return redirectRes;
+}
 
 export async function updateSession(request: NextRequest) {
   let supabaseResponse = NextResponse.next({ request });
@@ -32,9 +44,20 @@ export async function updateSession(request: NextRequest) {
     },
   });
 
-  const { data } = await supabase.auth.getClaims();
-  const isAuthenticated = Boolean(data?.claims?.sub);
-  const { pathname } = request.nextUrl;
+  let isAuthenticated = false;
+  try {
+    const { data, error } = await supabase.auth.getClaims();
+    if (!error && data?.claims?.sub) {
+      isAuthenticated = true;
+    } else {
+      const userRes = await supabase.auth.getUser();
+      isAuthenticated = Boolean(!userRes.error && userRes.data?.user?.id);
+    }
+  } catch {
+    isAuthenticated = false;
+  }
+
+  const { pathname, search } = request.nextUrl;
 
   const isPublic = PUBLIC_PATHS.some(
     (p) => pathname === p || pathname.startsWith(`${p}/`),
@@ -43,15 +66,21 @@ export async function updateSession(request: NextRequest) {
   if (!isAuthenticated && !isPublic) {
     const loginUrl = request.nextUrl.clone();
     loginUrl.pathname = '/login';
-    loginUrl.searchParams.set('next', pathname);
-    return NextResponse.redirect(loginUrl);
+    loginUrl.search = '';
+    const intended = sanitizeRedirectPath(`${pathname}${search}`, '/');
+    if (intended !== '/') {
+      loginUrl.searchParams.set('next', intended);
+    }
+    return redirectWithCookies(loginUrl, supabaseResponse);
   }
 
   if (isAuthenticated && pathname === '/login') {
-    const homeUrl = request.nextUrl.clone();
-    homeUrl.pathname = '/';
-    homeUrl.searchParams.delete('next');
-    return NextResponse.redirect(homeUrl);
+    const safeNext = sanitizeRedirectPath(
+      request.nextUrl.searchParams.get('next'),
+      '/',
+    );
+    const targetUrl = new URL(safeNext, request.url);
+    return redirectWithCookies(targetUrl, supabaseResponse);
   }
 
   return supabaseResponse;

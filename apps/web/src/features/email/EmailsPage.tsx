@@ -8,12 +8,14 @@ import {
   Paperclip,
   Plus,
   RefreshCw,
+  Search,
   Send,
 } from 'lucide-react';
 import { EmailStatusBadge } from '@/components/ui/Badge';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { Modal } from '@/components/ui/Modal';
 import { PageHeader } from '@/components/ui/PageHeader';
+import { Pagination } from '@/components/ui/Pagination';
 import { useErp } from '@/features/store/useErp';
 import { formatDateTime } from '@/utils/date';
 
@@ -40,6 +42,10 @@ export function EmailsPage() {
 
   const [tab, setTab] = useState<'history' | 'templates'>('history');
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 10;
 
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState<EmailTemplate | null>(
@@ -102,12 +108,26 @@ export function EmailsPage() {
     }
   };
 
-  const sortedMessages = useMemo(
-    () =>
-      [...db.recentEmails].sort((a, b) =>
-        b.createdAt.localeCompare(a.createdAt),
-      ),
-    [db.recentEmails],
+  const sortedMessages = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return [...db.recentEmails]
+      .filter((msg) => {
+        if (statusFilter !== 'ALL' && msg.status !== statusFilter) return false;
+        if (!q) return true;
+        return (
+          msg.toEmail.toLowerCase().includes(q) ||
+          msg.fromEmail.toLowerCase().includes(q) ||
+          msg.subject.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [db.recentEmails, searchQuery, statusFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(sortedMessages.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedMessages = sortedMessages.slice(
+    (safePage - 1) * PAGE_SIZE,
+    safePage * PAGE_SIZE,
   );
 
   return (
@@ -172,7 +192,7 @@ export function EmailsPage() {
       </div>
 
       {tab === 'history' ? (
-        sortedMessages.length === 0 ? (
+        db.recentEmails.length === 0 ? (
           <EmptyState
             icon={<Mail className="h-6 w-6" />}
             title="No emails sent yet"
@@ -191,89 +211,162 @@ export function EmailsPage() {
             }
           />
         ) : (
-          <div className="overflow-hidden rounded-2xl border border-[#e6e5f5] bg-white">
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[780px] text-left text-sm">
-                <thead className="border-b border-[#ececf7] bg-[#f8f8fd] text-xs font-semibold uppercase tracking-wide text-[#64657e]">
-                  <tr>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3">Recipient</th>
-                    <th className="px-4 py-3">Subject</th>
-                    <th className="px-4 py-3">Provider</th>
-                    <th className="px-4 py-3">Timestamp</th>
-                    <th className="px-4 py-3 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#ececf7]">
-                  {sortedMessages.map((msg) => (
-                    <tr key={msg.id} className="bg-white">
-                      <td className="px-4 py-3">
-                        <EmailStatusBadge status={msg.status} />
-                        {msg.lastError && (
-                          <p
-                            className="mt-1 max-w-[200px] truncate text-[11px] text-rose-600"
-                            title={msg.lastError}
-                          >
-                            {msg.lastError}
-                          </p>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        <p className="font-medium text-navy-900">
-                          {msg.toEmail}
-                        </p>
-                        <p className="text-xs text-[#8a8ba6]">
-                          From: {msg.fromEmail}
-                        </p>
-                      </td>
-                      <td className="px-4 py-3">
-                        <p className="font-medium text-navy-900">
-                          {msg.subject}
-                        </p>
-                        {msg.attachmentType !== 'NONE' && (
-                          <span className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-lavender-700">
-                            <Paperclip className="h-3 w-3" />
-                            {msg.attachmentFilename || msg.attachmentType}
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-xs font-medium text-[#52536b]">
-                        {msg.provider}
-                      </td>
-                      <td className="px-4 py-3 text-xs text-[#64657e]">
-                        {msg.sentAt
-                          ? `Sent ${formatDateTime(msg.sentAt, timezone)}`
-                          : msg.scheduledFor
-                            ? `Scheduled ${formatDateTime(msg.scheduledFor, timezone)}`
-                            : formatDateTime(msg.createdAt, timezone)}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        {msg.status === 'FAILED' && (
-                          <button
-                            type="button"
-                            disabled={retryingId === msg.id}
-                            onClick={async () => {
-                              setRetryingId(msg.id);
-                              try {
-                                await retryEmail(msg.id);
-                              } finally {
-                                setRetryingId(null);
-                              }
-                            }}
-                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
-                          >
-                            <RefreshCw className="h-3 w-3" />
-                            Retry
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          <div className="space-y-3">
+            <div className="flex flex-col gap-3 rounded-2xl border border-[#e6e5f5] bg-white p-3.5 sm:flex-row sm:items-center">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-[#8a8ba6]" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder="Search recipient, sender, or subject..."
+                  className="w-full rounded-xl border border-[#dfdef0] py-1.5 pr-3 pl-9 text-sm text-navy-900 focus:border-lavender-500 focus:outline-hidden"
+                />
+              </div>
+              <select
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setPage(1);
+                }}
+                aria-label="Filter email status"
+                className="rounded-xl border border-[#dfdef0] bg-white px-3 py-1.5 text-sm text-navy-900"
+              >
+                <option value="ALL">All Statuses</option>
+                <option value="SENT">Sent</option>
+                <option value="SCHEDULED">Scheduled</option>
+                <option value="QUEUED">Queued</option>
+                <option value="FAILED">Failed</option>
+                <option value="CANCELLED">Cancelled</option>
+              </select>
             </div>
+
+            {sortedMessages.length === 0 ? (
+              <EmptyState
+                icon={<Mail className="h-6 w-6" />}
+                title="No matching emails"
+                description="Adjust your search term or status filter."
+              />
+            ) : (
+              <div className="overflow-hidden rounded-2xl border border-[#e6e5f5] bg-white">
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[780px] text-left text-sm">
+                    <thead className="border-b border-[#ececf7] bg-[#f8f8fd] text-xs font-semibold uppercase tracking-wide text-[#64657e]">
+                      <tr>
+                        <th className="px-4 py-3">Status</th>
+                        <th className="px-4 py-3">Recipient</th>
+                        <th className="px-4 py-3">Subject</th>
+                        <th className="px-4 py-3">Provider</th>
+                        <th className="px-4 py-3">Timestamp</th>
+                        <th className="px-4 py-3 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#ececf7]">
+                      {pagedMessages.map((msg) => (
+                        <tr key={msg.id} className="bg-white">
+                          <td className="px-4 py-3">
+                            <EmailStatusBadge status={msg.status} />
+                            {msg.lastError && (
+                              <p
+                                className="mt-1 max-w-[200px] truncate text-[11px] text-rose-600"
+                                title={msg.lastError}
+                              >
+                                {msg.lastError}
+                              </p>
+                            )}
+                          </td>
+                          <td className="px-4 py-3">
+                            <p className="font-medium text-navy-900">
+                              {msg.toEmail}
+                            </p>
+                            <p className="text-xs text-[#8a8ba6]">
+                              From: {msg.fromEmail}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3">
+                            <p className="font-medium text-navy-900">
+                              {msg.subject}
+                            </p>
+                            {msg.attachmentType !== 'NONE' && (
+                              <span className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-lavender-700">
+                                <Paperclip className="h-3 w-3" />
+                                {msg.attachmentFilename || msg.attachmentType}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-xs font-medium text-[#52536b]">
+                            {msg.provider}
+                          </td>
+                          <td className="px-4 py-3 text-xs text-[#64657e]">
+                            {msg.sentAt
+                              ? `Sent ${formatDateTime(msg.sentAt, timezone)}`
+                              : msg.scheduledFor
+                                ? `Scheduled ${formatDateTime(msg.scheduledFor, timezone)}`
+                                : formatDateTime(msg.createdAt, timezone)}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            {msg.status === 'FAILED' && (
+                              <button
+                                type="button"
+                                disabled={retryingId === msg.id}
+                                onClick={async () => {
+                                  setRetryingId(msg.id);
+                                  try {
+                                    await retryEmail(msg.id);
+                                  } catch (err) {
+                                    pushToast({
+                                      type: 'error',
+                                      title: 'Email retry failed',
+                                      description:
+                                        err instanceof Error
+                                          ? err.message
+                                          : undefined,
+                                    });
+                                  } finally {
+                                    setRetryingId(null);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                              >
+                                <RefreshCw className="h-3 w-3" />
+                                Retry
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <Pagination
+                  page={safePage}
+                  pageSize={PAGE_SIZE}
+                  totalItems={sortedMessages.length}
+                  onPageChange={setPage}
+                />
+              </div>
+            )}
           </div>
         )
+      ) : db.emailTemplates.length === 0 ? (
+        <EmptyState
+          icon={<FileText className="h-6 w-6" />}
+          title="No email templates yet"
+          description="Create reusable templates for quotes, invoices, payment receipts, and customer follow-ups."
+          action={
+            <button
+              type="button"
+              onClick={() => openTemplateEditor()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-lavender-600 px-3.5 py-2 text-sm font-semibold text-white hover:bg-lavender-700"
+            >
+              <Plus className="h-4 w-4" />
+              New Template
+            </button>
+          }
+        />
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {db.emailTemplates.map((tpl) => (

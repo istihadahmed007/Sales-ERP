@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   QUOTE_STATUSES,
   type Quote,
@@ -74,9 +74,19 @@ export function QuoteEditorModal({
   const [lineItems, setLineItems] = useState<EditableLineItem[]>([]);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const initializedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initializedKeyRef.current = null;
+      return;
+    }
+    const initKey = editingQuote
+      ? `edit:${editingQuote.id}`
+      : `new:${prefillCustomerId ?? ''}:${prefillLeadId ?? ''}`;
+    if (initializedKeyRef.current === initKey) return;
+    initializedKeyRef.current = initKey;
+
     const today = todayISO(undefined, timezone);
 
     if (editingQuote) {
@@ -103,18 +113,23 @@ export function QuoteEditorModal({
         'QT',
         db.quotes.map((q) => q.quoteNumber),
       );
-      const defaultCustomer =
+      const defaultCustomerId =
         prefillCustomerId || sortedCustomers[0]?.id || '';
+      const defaultCustomerObj = db.customers.find(
+        (c) => c.id === defaultCustomerId,
+      );
       const firstProduct = activeProducts[0];
       setQuoteNumber(nextNum);
-      setCustomerId(defaultCustomer);
+      setCustomerId(defaultCustomerId);
       setLeadId(prefillLeadId ?? null);
       setOwner(defaultOwner);
       setIssueDate(today);
       setExpiryDate(addDaysISO(today, 14));
       setStatus('Draft');
       setDiscountPercent(0);
-      setTaxRate(db.settings.defaultTaxRate);
+      setTaxRate(
+        defaultCustomerObj?.taxExempt ? 0 : db.settings.defaultTaxRate,
+      );
       setNotes('');
       setLineItems(
         firstProduct
@@ -139,6 +154,7 @@ export function QuoteEditorModal({
     timezone,
     defaultOwner,
     db.quotes,
+    db.customers,
     db.settings.defaultTaxRate,
     sortedCustomers,
     activeProducts,
@@ -494,6 +510,11 @@ export function QuoteEditorModal({
                                 {p.unit}
                               </option>
                             ))}
+                            {product && !product.active && (
+                              <option value={product.id}>
+                                {product.name} ({product.sku}) [Inactive]
+                              </option>
+                            )}
                           </select>
                           {product && (
                             <p className="mt-0.5 text-[11px] text-[#8a8ba6]">
@@ -599,7 +620,7 @@ export function QuoteEditorModal({
                     type="number"
                     min={0}
                     max={100}
-                    step="0.5"
+                    step="0.01"
                     value={discountPercent}
                     onChange={(e) =>
                       setDiscountPercent(Number.parseFloat(e.target.value) || 0)
@@ -621,7 +642,7 @@ export function QuoteEditorModal({
                     type="number"
                     min={0}
                     max={100}
-                    step="0.25"
+                    step="0.01"
                     value={taxRate}
                     onChange={(e) =>
                       setTaxRate(Number.parseFloat(e.target.value) || 0)

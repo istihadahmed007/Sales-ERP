@@ -1,10 +1,12 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
   Get,
   Header,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Query,
@@ -100,6 +102,12 @@ class ImportCsvDto {
   overwriteManual?: boolean;
 }
 
+class UnsubscribeDto {
+  @IsOptional()
+  @IsString()
+  token?: string;
+}
+
 @ApiTags('Contacts')
 @Controller('v1')
 export class ContactsController {
@@ -132,7 +140,7 @@ export class ContactsController {
   @Roles('Owner', 'Admin', 'Sales')
   async update(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdateContactDto,
   ) {
     return this.contactsService.updateManual(ctx, id, body);
@@ -144,17 +152,18 @@ export class ContactsController {
   @Roles('Owner', 'Admin', 'Sales')
   async remove(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.contactsService.deleteContact(ctx, id);
   }
 
   @Get('contacts/:id/history')
   @ApiBearerAuth()
-  @UseGuards(AuthGuard, CompanyGuard)
+  @UseGuards(AuthGuard, CompanyGuard, RolesGuard)
+  @Roles('Owner', 'Admin', 'Sales', 'Accountant')
   async history(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.contactsService.getCommunicationHistory(ctx, id);
   }
@@ -165,9 +174,14 @@ export class ContactsController {
   @Roles('Owner', 'Admin', 'Sales')
   async convert(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
-    @Param('target') target: 'customer' | 'lead',
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('target') target: string,
   ) {
+    if (target !== 'customer' && target !== 'lead') {
+      throw new BadRequestException(
+        'Conversion target must be either "customer" or "lead".',
+      );
+    }
     return this.contactsService.convertToCustomerOrLead(ctx, id, target);
   }
 
@@ -188,14 +202,26 @@ export class ContactsController {
 
   @Get('contacts/export-csv')
   @ApiBearerAuth()
-  @UseGuards(AuthGuard, CompanyGuard)
+  @UseGuards(AuthGuard, CompanyGuard, RolesGuard)
+  @Roles('Owner', 'Admin', 'Sales', 'Accountant')
   @Header('Content-Type', 'text/csv; charset=utf-8')
+  @Header('Content-Disposition', 'attachment; filename="salesflow-contacts.csv"')
   async exportCsv(@CurrentCompany() ctx: CompanyContext) {
     return this.contactsService.exportCsv(ctx);
   }
 
   @Get('public/unsubscribe')
-  async unsubscribe(@Query('token') token: string) {
-    return this.contactsService.processUnsubscribeToken(token);
+  async previewUnsubscribe(@Query('token') token: string) {
+    return this.contactsService.previewUnsubscribeToken(token);
+  }
+
+  @Post('public/unsubscribe')
+  async confirmUnsubscribe(
+    @Query('token') queryToken: string | undefined,
+    @Body() body: UnsubscribeDto,
+  ) {
+    return this.contactsService.processUnsubscribeToken(
+      body?.token || queryToken || '',
+    );
   }
 }

@@ -16,14 +16,41 @@ import type {
 } from '@salesflow/shared-types';
 import { Job, Queue, Worker } from 'bullmq';
 import nodemailer from 'nodemailer';
-import { formatMoneyWithCurrency } from '../../common/utils/normalization.util';
+import {
+  formatMoneyWithCurrency,
+  normalizeEmail,
+  sanitizeFilename,
+} from '../../common/utils/normalization.util';
 import type { CompanyContext } from '../auth/auth.types';
 import { buildRedisConnectionOptions } from '../health/health.service';
-import { IntegrationsService } from '../integrations/integrations.service';
+import {
+  assertSafeSmtpHost,
+  IntegrationsService,
+} from '../integrations/integrations.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { PdfService } from './pdf.service';
 
 export const EMAIL_DISPATCH_QUEUE = 'email-dispatch';
+
+function stripHeaderControlChars(value: string): string {
+  return value.replace(/[\r\n]+/g, ' ').trim();
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function wrapBase64(input: Buffer | string): string {
+  const b64 = Buffer.isBuffer(input)
+    ? input.toString('base64')
+    : Buffer.from(input, 'utf8').toString('base64');
+  return b64.match(/.{1,76}/g)?.join('\r\n') ?? '';
+}
 
 export function interpolateTemplate(
   template: string,
@@ -41,18 +68,29 @@ export function buildRawMimeMessage(params: {
   subject: string;
   text: string;
   html: string;
+  listUnsubscribeUrl?: string | null;
   attachment?: { filename: string; content: Buffer; contentType: string };
 }): string {
   const boundaryMixed = `=_SalesFlowMixed_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const boundaryAlt = `=_SalesFlowAlt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const encodedSubject = `=?UTF-8?B?${Buffer.from(params.subject, 'utf8').toString('base64')}?=`;
+  const safeFrom = stripHeaderControlChars(params.from);
+  const safeTo = stripHeaderControlChars(params.to);
+  const safeCc = params.cc ? stripHeaderControlChars(params.cc) : null;
+  const safeSubject = stripHeaderControlChars(params.subject);
+  const encodedSubject = `=?UTF-8?B?${Buffer.from(safeSubject, 'utf8').toString('base64')}?=`;
 
   const headers = [
-    `From: ${params.from}`,
-    `To: ${params.to}`,
-    ...(params.cc ? [`Cc: ${params.cc}`] : []),
+    `From: ${safeFrom}`,
+    `To: ${safeTo}`,
+    ...(safeCc ? [`Cc: ${safeCc}`] : []),
     `Subject: ${encodedSubject}`,
     'MIME-Version: 1.0',
+    ...(params.listUnsubscribeUrl
+      ? [
+          `List-Unsubscribe: <${stripHeaderControlChars(params.listUnsubscribeUrl)}>`,
+          'List-Unsubscribe-Post: List-Unsubscribe=One-Click',
+        ]
+      : []),
   ];
 
   const altPart = [
@@ -60,12 +98,12 @@ export function buildRawMimeMessage(params: {
     'Content-Type: text/plain; charset="UTF-8"',
     'Content-Transfer-Encoding: base64',
     '',
-    Buffer.from(params.text, 'utf8').toString('base64'),
+    wrapBase64(params.text),
     `--${boundaryAlt}`,
     'Content-Type: text/html; charset="UTF-8"',
     'Content-Transfer-Encoding: base64',
     '',
-    Buffer.from(params.html, 'utf8').toString('base64'),
+    wrapBase64(params.html),
     `--${boundaryAlt}--`,
   ].join('\r\n');
 
@@ -78,11 +116,9 @@ export function buildRawMimeMessage(params: {
     ].join('\r\n');
   }
 
-  const base64Attachment =
-    params.attachment.content
-      .toString('base64')
-      .match(/.{1,76}/g)
-      ?.join('\r\n') ?? '';
+  const safeAttachName = sanitizeFilename(params.attachment.filename, 'attachment.pdf');
+  const safeContentType = stripHeaderControlChars(params.attachment.contentType);
+  const base64Attachment = wrapBase64(params.attachment.content);
 
   return [
     ...headers,
@@ -93,9 +129,9 @@ export function buildRawMimeMessage(params: {
     '',
     altPart,
     `--${boundaryMixed}`,
-    `Content-Type: ${params.attachment.contentType}; name="${params.attachment.filename}"`,
+    `Content-Type: ${safeContentType}; name="${safeAttachName}"`,
     'Content-Transfer-Encoding: base64',
-    `Content-Disposition: attachment; filename="${params.attachment.filename}"`,
+    `Content-Disposition: attachment; filename="${safeAttachName}"`,
     '',
     base64Attachment,
     `--${boundaryMixed}--`,
@@ -140,29 +176,48 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   onModuleInit(): void {
     const redisUrl = this.configService.get<string>('REDIS_URL');
     if (!redisUrl) return;
+    const enableWorkers =
+      this.configService.get<string>('ENABLE_WORKERS') !== 'false';
     try {
-      const opts = buildRedisConnectionOptions(redisUrl);
+      const queueOpts = buildRedisConnectionOptions(redisUrl, {
+        lazyConnect: false,
+        enableOfflineQueue: true,
+      });
       this.dispatchQueue = new Queue(EMAIL_DISPATCH_QUEUE, {
-        connection: opts,
-      });
-      this.dispatchWorker = new Worker<{ emailMessageId: string }>(
-        EMAIL_DISPATCH_QUEUE,
-        async (job: Job<{ emailMessageId: string }>) => {
-          await this.deliverMessageById(job.data.emailMessageId);
+        connection: queueOpts,
+        defaultJobOptions: {
+          removeOnComplete: 200,
+          removeOnFail: 200,
         },
-        {
-          connection: {
-            ...opts,
-            lazyConnect: false,
-            enableOfflineQueue: true,
+      });
+      this.dispatchQueue.on('error', (err) => {
+        this.logger.warn(`Email BullMQ queue error: ${err.message}`);
+      });
+
+      if (enableWorkers) {
+        this.dispatchWorker = new Worker<{ emailMessageId: string }>(
+          EMAIL_DISPATCH_QUEUE,
+          async (job: Job<{ emailMessageId: string }>) => {
+            const res = await this.deliverMessageById(job.data.emailMessageId, {
+              throwOnFailure: true,
+            });
+            if (res.status === 'FAILED') {
+              throw new Error(res.lastError || 'Email delivery failed');
+            }
           },
-        },
-      );
-      this.dispatchWorker.on('failed', (job, err) => {
-        this.logger.warn(
-          `Email dispatch job ${job?.id ?? 'unknown'} failed: ${err.message}`,
+          {
+            connection: queueOpts,
+          },
         );
-      });
+        this.dispatchWorker.on('failed', (job, err) => {
+          this.logger.warn(
+            `Email dispatch job ${job?.id ?? 'unknown'} failed: ${err.message}`,
+          );
+        });
+        this.dispatchWorker.on('error', (err) => {
+          this.logger.warn(`Email BullMQ worker error: ${err.message}`);
+        });
+      }
     } catch (err) {
       this.logger.warn(
         `Email BullMQ queue init skipped: ${err instanceof Error ? err.message : String(err)}`,
@@ -171,8 +226,12 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
-    if (this.dispatchWorker) await this.dispatchWorker.close();
-    if (this.dispatchQueue) await this.dispatchQueue.close();
+    if (this.dispatchWorker) {
+      await this.dispatchWorker.close().catch(() => undefined);
+    }
+    if (this.dispatchQueue) {
+      await this.dispatchQueue.close().catch(() => undefined);
+    }
   }
 
   async listTemplates(companyId: string): Promise<EmailTemplate[]> {
@@ -217,42 +276,52 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
 
     const bodyHtml =
       input.bodyHtml?.trim() ||
-      `<p>${input.bodyText.replace(/\n/g, '<br/>')}</p>`;
+      `<p>${escapeHtml(input.bodyText).replace(/\n/g, '<br/>')}</p>`;
 
-    const saved = input.id
-      ? await this.prisma.emailTemplate.update({
-          where: { id: input.id },
-          data: {
-            name: input.name.trim(),
-            category: input.category,
-            subject: input.subject,
-            bodyText: input.bodyText,
-            bodyHtml,
-            active: input.active ?? true,
-          },
-        })
-      : await this.prisma.emailTemplate.upsert({
-          where: { companyId_key: { companyId: ctx.companyId, key } },
-          update: {
-            name: input.name.trim(),
-            category: input.category,
-            subject: input.subject,
-            bodyText: input.bodyText,
-            bodyHtml,
-            active: input.active ?? true,
-          },
-          create: {
-            companyId: ctx.companyId,
-            key,
-            name: input.name.trim(),
-            category: input.category,
-            subject: input.subject,
-            bodyText: input.bodyText,
-            bodyHtml,
-            isSystem: false,
-            active: input.active ?? true,
-          },
-        });
+    let saved;
+    if (input.id) {
+      // Strictly verify tenant ownership before updating (prevents cross-tenant IDOR!)
+      const existing = await this.prisma.emailTemplate.findFirst({
+        where: { id: input.id, companyId: ctx.companyId },
+      });
+      if (!existing) {
+        throw new NotFoundException('Email template not found in this company.');
+      }
+      saved = await this.prisma.emailTemplate.update({
+        where: { id: existing.id },
+        data: {
+          name: input.name.trim(),
+          category: input.category,
+          subject: input.subject,
+          bodyText: input.bodyText,
+          bodyHtml,
+          active: input.active ?? true,
+        },
+      });
+    } else {
+      saved = await this.prisma.emailTemplate.upsert({
+        where: { companyId_key: { companyId: ctx.companyId, key } },
+        update: {
+          name: input.name.trim(),
+          category: input.category,
+          subject: input.subject,
+          bodyText: input.bodyText,
+          bodyHtml,
+          active: input.active ?? true,
+        },
+        create: {
+          companyId: ctx.companyId,
+          key,
+          name: input.name.trim(),
+          category: input.category,
+          subject: input.subject,
+          bodyText: input.bodyText,
+          bodyHtml,
+          isSystem: false,
+          active: input.active ?? true,
+        },
+      });
+    }
 
     return {
       id: saved.id,
@@ -274,30 +343,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       orderBy: { createdAt: 'desc' },
       take: 100,
     });
-    return rows.map((e) => ({
-      id: e.id,
-      provider: e.provider,
-      status: e.status,
-      fromEmail: e.fromEmail,
-      toEmail: e.toEmail,
-      ccEmail: e.ccEmail,
-      subject: e.subject,
-      bodyText: e.bodyText,
-      attachmentType: e.attachmentType,
-      attachmentFilename: e.attachmentFilename,
-      contactId: e.contactId,
-      customerId: e.customerId,
-      leadId: e.leadId,
-      quoteId: e.quoteId,
-      orderId: e.orderId,
-      invoiceId: e.invoiceId,
-      providerMessageId: e.providerMessageId,
-      retryCount: e.retryCount,
-      lastError: e.lastError,
-      scheduledFor: e.scheduledFor?.toISOString() ?? null,
-      sentAt: e.sentAt?.toISOString() ?? null,
-      createdAt: e.createdAt.toISOString(),
-    }));
+    return rows.map((e) => this.mapMessage(e));
   }
 
   async resolveAvailableProvider(
@@ -314,42 +360,109 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
 
     if (preferred) {
       const match = conns.find((c) => c.provider === preferred);
-      if (!match) {
-        throw new ServiceUnavailableException(
-          `${preferred} is not connected and verified. Configure it in Settings -> Integrations.`,
-        );
+      if (match?.accountEmail) {
+        return {
+          provider: preferred,
+          fromEmail: match.accountEmail,
+        };
       }
-      return {
-        provider: preferred,
-        fromEmail: match.accountEmail ?? 'no-reply@configured-provider',
-      };
-    }
-
-    const gmail = conns.find((c) => c.provider === 'GMAIL');
-    if (gmail) {
-      return {
-        provider: 'GMAIL',
-        fromEmail: gmail.accountEmail ?? 'gmail-user',
-      };
-    }
-
-    const smtp = conns.find((c) => c.provider === 'SMTP');
-    if (smtp) {
-      return {
-        provider: 'SMTP',
-        fromEmail: smtp.accountEmail ?? 'smtp-sender',
-      };
-    }
-
-    // Check env SMTP fallback
-    try {
-      const envSmtp = await this.integrationsService.getSmtpCredentials(companyId);
-      return { provider: 'SMTP', fromEmail: envSmtp.fromEmail };
-    } catch {
+      if (preferred === 'SMTP') {
+        const envSmtp = await this.integrationsService
+          .getSmtpCredentials(companyId)
+          .catch(() => null);
+        if (envSmtp?.fromEmail) {
+          return { provider: 'SMTP', fromEmail: envSmtp.fromEmail };
+        }
+      }
       throw new ServiceUnavailableException(
-        'No active email provider (Gmail OAuth or SMTP) is connected. Connect Gmail or configure SMTP in Settings -> Integrations.',
+        `${preferred} is not connected and verified with a valid sender email. Configure it in Settings -> Integrations.`,
       );
     }
+
+    const gmail = conns.find((c) => c.provider === 'GMAIL' && c.accountEmail);
+    if (gmail?.accountEmail) {
+      return {
+        provider: 'GMAIL',
+        fromEmail: gmail.accountEmail,
+      };
+    }
+
+    const smtp = conns.find((c) => c.provider === 'SMTP' && c.accountEmail);
+    if (smtp?.accountEmail) {
+      return {
+        provider: 'SMTP',
+        fromEmail: smtp.accountEmail,
+      };
+    }
+
+    try {
+      const envSmtp = await this.integrationsService.getSmtpCredentials(companyId);
+      if (envSmtp.fromEmail) {
+        return { provider: 'SMTP', fromEmail: envSmtp.fromEmail };
+      }
+    } catch {
+      // Fall through to ServiceUnavailableException
+    }
+
+    throw new ServiceUnavailableException(
+      'No active email provider (Gmail OAuth or SMTP) is connected. Connect Gmail or configure SMTP in Settings -> Integrations.',
+    );
+  }
+
+  private async isRecipientUnsubscribed(
+    companyId: string,
+    opts: {
+      toEmail: string;
+      contactId?: string | null;
+      customerId?: string | null;
+      leadId?: string | null;
+    },
+  ): Promise<boolean> {
+    const emailNorm = normalizeEmail(opts.toEmail);
+    const [contact, customer, lead, byEmailContact] = await Promise.all([
+      opts.contactId
+        ? this.prisma.contact.findFirst({
+            where: { id: opts.contactId, companyId },
+            select: { marketingOptIn: true, unsubscribedAt: true },
+          })
+        : Promise.resolve(null),
+      opts.customerId
+        ? this.prisma.customer.findFirst({
+            where: { id: opts.customerId, companyId },
+            select: { marketingOptIn: true, unsubscribedAt: true },
+          })
+        : Promise.resolve(null),
+      opts.leadId
+        ? this.prisma.lead.findFirst({
+            where: { id: opts.leadId, companyId },
+            select: { marketingOptIn: true, unsubscribedAt: true },
+          })
+        : Promise.resolve(null),
+      emailNorm
+        ? this.prisma.contact.findFirst({
+            where: {
+              companyId,
+              emailNormalized: emailNorm,
+              OR: [{ marketingOptIn: false }, { unsubscribedAt: { not: null } }],
+            },
+            select: { id: true },
+          })
+        : Promise.resolve(null),
+    ]);
+
+    if (contact && (!contact.marketingOptIn || contact.unsubscribedAt)) {
+      return true;
+    }
+    if (customer && (!customer.marketingOptIn || customer.unsubscribedAt)) {
+      return true;
+    }
+    if (lead && (!lead.marketingOptIn || lead.unsubscribedAt)) {
+      return true;
+    }
+    if (byEmailContact) {
+      return true;
+    }
+    return false;
   }
 
   async sendOrScheduleEmail(
@@ -361,30 +474,86 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       throw new BadRequestException('A valid recipient email address is required.');
     }
 
-    // Check consent & unsubscribe preferences if linked to a contact/customer/lead
-    let resolvedContactId = input.contactId ?? null;
-    if (!resolvedContactId && input.customerId) {
-      const cust = await this.prisma.customer.findFirst({
-        where: { id: input.customerId, companyId },
-      });
-      resolvedContactId = cust?.contactId ?? null;
-      if (input.isMarketing && cust && (!cust.marketingOptIn || cust.unsubscribedAt)) {
-        throw new BadRequestException(
-          'Recipient has opted out or unsubscribed from marketing emails.',
-        );
-      }
+    // Validate all tenant-scoped linked IDs so cross-tenant IDs can never be attached
+    const [verifiedTemplate, verifiedContact, verifiedCustomer, verifiedLead, verifiedQuote, verifiedOrder, verifiedInvoice] =
+      await Promise.all([
+        input.templateId
+          ? this.prisma.emailTemplate.findFirst({
+              where: { id: input.templateId, companyId },
+            })
+          : Promise.resolve(null),
+        input.contactId
+          ? this.prisma.contact.findFirst({
+              where: { id: input.contactId, companyId },
+            })
+          : Promise.resolve(null),
+        input.customerId
+          ? this.prisma.customer.findFirst({
+              where: { id: input.customerId, companyId },
+            })
+          : Promise.resolve(null),
+        input.leadId
+          ? this.prisma.lead.findFirst({
+              where: { id: input.leadId, companyId },
+            })
+          : Promise.resolve(null),
+        input.quoteId
+          ? this.prisma.quote.findFirst({
+              where: { id: input.quoteId, companyId },
+            })
+          : Promise.resolve(null),
+        input.orderId
+          ? this.prisma.salesOrder.findFirst({
+              where: { id: input.orderId, companyId },
+            })
+          : Promise.resolve(null),
+        input.invoiceId
+          ? this.prisma.invoice.findFirst({
+              where: { id: input.invoiceId, companyId },
+              include: { payments: { orderBy: { createdAt: 'desc' }, take: 1 } },
+            })
+          : Promise.resolve(null),
+      ]);
+
+    if (input.templateId && !verifiedTemplate) {
+      throw new NotFoundException('Referenced email template not found in this company.');
     }
-    if (resolvedContactId) {
-      const contact = await this.prisma.contact.findFirst({
-        where: { id: resolvedContactId, companyId },
+    if (input.contactId && !verifiedContact) {
+      throw new NotFoundException('Referenced contact not found in this company.');
+    }
+    if (input.customerId && !verifiedCustomer) {
+      throw new NotFoundException('Referenced customer not found in this company.');
+    }
+    if (input.leadId && !verifiedLead) {
+      throw new NotFoundException('Referenced lead not found in this company.');
+    }
+    if (input.quoteId && !verifiedQuote) {
+      throw new NotFoundException('Referenced quote not found in this company.');
+    }
+    if (input.orderId && !verifiedOrder) {
+      throw new NotFoundException('Referenced sales order not found in this company.');
+    }
+    if (input.invoiceId && !verifiedInvoice) {
+      throw new NotFoundException('Referenced invoice not found in this company.');
+    }
+
+    const resolvedContactId =
+      verifiedContact?.id ??
+      verifiedCustomer?.contactId ??
+      verifiedLead?.contactId ??
+      null;
+
+    // Enforce unsubscribe / opt-out preferences on all marketing/automated promotional messages
+    if (input.isMarketing) {
+      const unsubscribed = await this.isRecipientUnsubscribed(companyId, {
+        toEmail,
+        contactId: resolvedContactId,
+        customerId: verifiedCustomer?.id,
+        leadId: verifiedLead?.id,
       });
-      if (
-        input.isMarketing &&
-        contact &&
-        (!contact.marketingOptIn || contact.unsubscribedAt)
-      ) {
+      if (unsubscribed) {
         throw new BadRequestException(
-          'Contact has unsubscribed from automated or marketing emails.',
+          'Recipient has opted out or unsubscribed from automated/marketing emails.',
         );
       }
     }
@@ -398,129 +567,137 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       where: { id: companyId },
     });
 
-    // Build template variables from linked Quote / Invoice / Order / Customer / Lead
     const vars: Record<string, string> = {
       companyName: company.name,
       senderName: company.name,
       recipientName: toEmail.split('@')[0],
     };
 
-    if (input.customerId) {
-      const cust = await this.prisma.customer.findFirst({
-        where: { id: input.customerId, companyId },
-      });
-      if (cust) {
-        vars.recipientName = cust.name || cust.companyName;
-        vars.customerName = cust.companyName || cust.name;
-      }
-    } else if (input.leadId) {
-      const lead = await this.prisma.lead.findFirst({
-        where: { id: input.leadId, companyId },
-      });
-      if (lead) {
-        vars.recipientName = lead.name;
-        vars.leadCompany = lead.companyName;
+    if (verifiedCustomer) {
+      vars.recipientName = verifiedCustomer.name || verifiedCustomer.companyName;
+      vars.customerName = verifiedCustomer.companyName || verifiedCustomer.name;
+    } else if (verifiedLead) {
+      vars.recipientName = verifiedLead.name;
+      vars.leadCompany = verifiedLead.companyName;
+    } else if (verifiedContact) {
+      vars.recipientName = verifiedContact.fullName;
+    }
+
+    if (verifiedQuote) {
+      const formattedTotal = formatMoneyWithCurrency(
+        Number(verifiedQuote.total),
+        company.baseCurrency,
+      );
+      vars.quoteNumber = verifiedQuote.quoteNumber;
+      vars.quoteTotal = formattedTotal;
+      vars.quoteExpiryDate = verifiedQuote.expiryDate;
+      vars.documentNumber = verifiedQuote.quoteNumber;
+      vars.total = formattedTotal;
+    }
+
+    if (verifiedOrder) {
+      const formattedTotal = formatMoneyWithCurrency(
+        Number(verifiedOrder.total),
+        company.baseCurrency,
+      );
+      vars.orderNumber = verifiedOrder.orderNumber;
+      vars.orderTotal = formattedTotal;
+      if (!vars.documentNumber) vars.documentNumber = verifiedOrder.orderNumber;
+      if (!vars.total) vars.total = formattedTotal;
+    }
+
+    if (verifiedInvoice) {
+      const formattedTotal = formatMoneyWithCurrency(
+        Number(verifiedInvoice.total),
+        company.baseCurrency,
+      );
+      vars.invoiceNumber = verifiedInvoice.invoiceNumber;
+      vars.invoiceDueDate = verifiedInvoice.dueDate;
+      vars.invoiceTotal = formattedTotal;
+      vars.balanceDue = formatMoneyWithCurrency(
+        Number(verifiedInvoice.balanceDue),
+        company.baseCurrency,
+      );
+      vars.documentNumber = verifiedInvoice.invoiceNumber;
+      vars.total = formattedTotal;
+      if (verifiedInvoice.payments[0]) {
+        vars.paymentAmount = formatMoneyWithCurrency(
+          Number(verifiedInvoice.payments[0].amount),
+          company.baseCurrency,
+        );
       }
     }
 
-    if (input.quoteId) {
-      const quote = await this.prisma.quote.findFirst({
-        where: { id: input.quoteId, companyId },
-      });
-      if (quote) {
-        vars.quoteNumber = quote.quoteNumber;
-        vars.quoteTotal = formatMoneyWithCurrency(
-          Number(quote.total),
-          company.baseCurrency,
-        );
-        vars.quoteExpiryDate = quote.expiryDate;
-      }
+    const htmlSafeVars: Record<string, string> = {};
+    for (const [k, v] of Object.entries(vars)) {
+      htmlSafeVars[k] = escapeHtml(v);
     }
 
-    if (input.orderId) {
-      const order = await this.prisma.salesOrder.findFirst({
-        where: { id: input.orderId, companyId },
-      });
-      if (order) {
-        vars.orderNumber = order.orderNumber;
-        vars.orderTotal = formatMoneyWithCurrency(
-          Number(order.total),
-          company.baseCurrency,
-        );
-      }
-    }
-
-    if (input.invoiceId) {
-      const inv = await this.prisma.invoice.findFirst({
-        where: { id: input.invoiceId, companyId },
-        include: { payments: { orderBy: { createdAt: 'desc' }, take: 1 } },
-      });
-      if (inv) {
-        vars.invoiceNumber = inv.invoiceNumber;
-        vars.invoiceDueDate = inv.dueDate;
-        vars.invoiceTotal = formatMoneyWithCurrency(
-          Number(inv.total),
-          company.baseCurrency,
-        );
-        vars.balanceDue = formatMoneyWithCurrency(
-          Number(inv.balanceDue),
-          company.baseCurrency,
-        );
-        if (inv.payments[0]) {
-          vars.paymentAmount = formatMoneyWithCurrency(
-            Number(inv.payments[0].amount),
-            company.baseCurrency,
-          );
-        }
-      }
-    }
-
-    let subject = interpolateTemplate(input.subject, vars);
+    const subject = interpolateTemplate(input.subject, vars);
     let bodyText = interpolateTemplate(input.bodyText, vars);
-    let bodyHtml = interpolateTemplate(
-      input.bodyHtml?.trim() ||
-        `<p>${bodyText.replace(/\n/g, '<br/>')}</p>`,
-      vars,
-    );
+    let bodyHtml = input.bodyHtml?.trim()
+      ? interpolateTemplate(input.bodyHtml, htmlSafeVars)
+      : `<p>${escapeHtml(bodyText).replace(/\n/g, '<br/>')}</p>`;
 
-    if (resolvedContactId) {
-      const contact = await this.prisma.contact.findFirst({
-        where: { id: resolvedContactId, companyId },
-      });
-      if (contact?.unsubscribeToken) {
-        const apiUrl = (
-          this.configService.get<string>('API_URL') ?? 'http://localhost:4000'
-        ).replace(/\/+$/, '');
-        const unsubUrl = `${apiUrl}/api/v1/public/unsubscribe?token=${encodeURIComponent(contact.unsubscribeToken)}`;
-        bodyText += `\n\n---\nUnsubscribe from future messages: ${unsubUrl}`;
-        bodyHtml += `<hr style="margin-top:24px;border:none;border-top:1px solid #e5e4f3;"/><p style="font-size:12px;color:#64657e;">Don't want these emails? <a href="${unsubUrl}">Unsubscribe</a></p>`;
-      }
+    // Attach human-friendly web unsubscribe link (/unsubscribe?token=...)
+    const contactForUnsub = resolvedContactId
+      ? await this.prisma.contact.findFirst({
+          where: { id: resolvedContactId, companyId },
+          select: { unsubscribeToken: true },
+        })
+      : null;
+    if (contactForUnsub?.unsubscribeToken) {
+      const appUrl = (
+        this.configService.get<string>('APP_URL') ??
+        this.configService.get<string>('WEB_ORIGIN')?.split(',')[0]?.trim() ??
+        'http://localhost:3000'
+      ).replace(/\/+$/, '');
+      const unsubPageUrl = `${appUrl}/unsubscribe?token=${encodeURIComponent(contactForUnsub.unsubscribeToken)}`;
+      bodyText += `\n\n---\nUnsubscribe from future messages: ${unsubPageUrl}`;
+      bodyHtml += `<hr style="margin-top:24px;border:none;border-top:1px solid #e5e4f3;"/><p style="font-size:12px;color:#64657e;">Don't want these emails? <a href="${escapeHtml(unsubPageUrl)}">Unsubscribe</a></p>`;
     }
 
     let attachmentFilename: string | null = null;
+    let verifiedAttachmentId: string | null = null;
     const attachmentType: EmailAttachmentType = input.attachmentType ?? 'NONE';
-    if (attachmentType === 'QUOTE_PDF' && (input.attachmentId || input.quoteId)) {
-      const qId = input.attachmentId || input.quoteId!;
+    if (attachmentType === 'QUOTE_PDF') {
+      const qId = input.attachmentId || verifiedQuote?.id;
+      if (!qId) {
+        throw new BadRequestException('A quote ID is required for QUOTE_PDF attachments.');
+      }
       const q = await this.prisma.quote.findFirst({
         where: { id: qId, companyId },
       });
-      if (q) attachmentFilename = `${q.quoteNumber}.pdf`;
-    } else if (
-      attachmentType === 'INVOICE_PDF' &&
-      (input.attachmentId || input.invoiceId)
-    ) {
-      const iId = input.attachmentId || input.invoiceId!;
+      if (!q) {
+        throw new NotFoundException('Referenced quote for PDF attachment not found.');
+      }
+      verifiedAttachmentId = q.id;
+      attachmentFilename = `${sanitizeFilename(q.quoteNumber, 'quote')}.pdf`;
+    } else if (attachmentType === 'INVOICE_PDF') {
+      const iId = input.attachmentId || verifiedInvoice?.id;
+      if (!iId) {
+        throw new BadRequestException(
+          'An invoice ID is required for INVOICE_PDF attachments.',
+        );
+      }
       const inv = await this.prisma.invoice.findFirst({
         where: { id: iId, companyId },
       });
-      if (inv) attachmentFilename = `${inv.invoiceNumber}.pdf`;
+      if (!inv) {
+        throw new NotFoundException(
+          'Referenced invoice for PDF attachment not found.',
+        );
+      }
+      verifiedAttachmentId = inv.id;
+      attachmentFilename = `${sanitizeFilename(inv.invoiceNumber, 'invoice')}.pdf`;
     }
 
     const scheduledDate = input.scheduledFor ? new Date(input.scheduledFor) : null;
+    if (input.scheduledFor && (!scheduledDate || Number.isNaN(scheduledDate.getTime()))) {
+      throw new BadRequestException('Invalid scheduledFor timestamp.');
+    }
     const isFuture =
-      scheduledDate !== null &&
-      !Number.isNaN(scheduledDate.getTime()) &&
-      scheduledDate.getTime() > Date.now() + 5_000;
+      scheduledDate !== null && scheduledDate.getTime() > Date.now() + 5_000;
 
     const created = await this.prisma.emailMessage.create({
       data: {
@@ -533,15 +710,15 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
         subject,
         bodyHtml,
         bodyText,
-        templateId: input.templateId ?? null,
+        templateId: verifiedTemplate?.id ?? null,
         contactId: resolvedContactId,
-        customerId: input.customerId ?? null,
-        leadId: input.leadId ?? null,
-        quoteId: input.quoteId ?? null,
-        orderId: input.orderId ?? null,
-        invoiceId: input.invoiceId ?? null,
+        customerId: verifiedCustomer?.id ?? null,
+        leadId: verifiedLead?.id ?? null,
+        quoteId: verifiedQuote?.id ?? null,
+        orderId: verifiedOrder?.id ?? null,
+        invoiceId: verifiedInvoice?.id ?? null,
         attachmentType,
-        attachmentId: input.attachmentId ?? input.quoteId ?? input.invoiceId ?? null,
+        attachmentId: verifiedAttachmentId,
         attachmentFilename,
         scheduledFor: isFuture ? scheduledDate : null,
         sentByUserId: input.sentByUserId ?? null,
@@ -556,9 +733,12 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
           'send-email',
           { emailMessageId: created.id },
           {
+            jobId: `email_${created.id}`,
             delay: delayMs,
-            attempts: 3,
-            backoff: { type: 'exponential', delay: 5000 },
+            attempts: created.maxRetries,
+            backoff: { type: 'exponential', delay: 15_000 },
+            removeOnComplete: 200,
+            removeOnFail: 200,
           },
         );
       }
@@ -570,52 +750,99 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     return this.mapMessage(delivered);
   }
 
-  async deliverMessageById(emailMessageId: string) {
+  async deliverMessageById(
+    emailMessageId: string,
+    options?: { throwOnFailure?: boolean },
+  ) {
+    // Atomic claim: prevents duplicate delivery across BullMQ workers & cron sweeps
+    const claimed = await this.prisma.emailMessage.updateMany({
+      where: {
+        id: emailMessageId,
+        status: { in: ['QUEUED', 'SCHEDULED', 'FAILED'] },
+      },
+      data: { status: 'SENDING' },
+    });
+
     const message = await this.prisma.emailMessage.findUnique({
       where: { id: emailMessageId },
     });
     if (!message) {
       throw new NotFoundException('Email message not found.');
     }
-    if (message.status === 'SENT' || message.status === 'CANCELLED') {
+    if (claimed.count === 0) {
       return message;
     }
 
-    await this.prisma.emailMessage.update({
-      where: { id: message.id },
-      data: { status: 'SENDING' },
-    });
-
-    let attachment:
-      | { filename: string; content: Buffer; contentType: string }
-      | undefined;
-
-    if (message.attachmentType === 'QUOTE_PDF' && message.attachmentId) {
-      const pdf = await this.pdfService.generateQuotePdf(
-        message.companyId,
-        message.attachmentId,
-      );
-      attachment = {
-        filename: pdf.filename,
-        content: pdf.buffer,
-        contentType: 'application/pdf',
-      };
-    } else if (
-      message.attachmentType === 'INVOICE_PDF' &&
-      message.attachmentId
-    ) {
-      const pdf = await this.pdfService.generateInvoicePdf(
-        message.companyId,
-        message.attachmentId,
-      );
-      attachment = {
-        filename: pdf.filename,
-        content: pdf.buffer,
-        contentType: 'application/pdf',
-      };
-    }
-
     try {
+      // Re-verify consent at delivery time for automated / scheduled messages
+      if (message.automationJobId) {
+        const job = await this.prisma.automationJob.findUnique({
+          where: { id: message.automationJobId },
+          select: { ruleKey: true },
+        });
+        if (job && job.ruleKey !== 'payment_confirmation') {
+          const unsub = await this.isRecipientUnsubscribed(message.companyId, {
+            toEmail: message.toEmail,
+            contactId: message.contactId,
+            customerId: message.customerId,
+            leadId: message.leadId,
+          });
+          if (unsub) {
+            return await this.prisma.emailMessage.update({
+              where: { id: message.id },
+              data: {
+                status: 'CANCELLED',
+                lastError: 'Cancelled prior to delivery: recipient unsubscribed.',
+              },
+            });
+          }
+        }
+      }
+
+      let attachment:
+        | { filename: string; content: Buffer; contentType: string }
+        | undefined;
+
+      if (message.attachmentType === 'QUOTE_PDF' && message.attachmentId) {
+        const pdf = await this.pdfService.generateQuotePdf(
+          message.companyId,
+          message.attachmentId,
+        );
+        attachment = {
+          filename: sanitizeFilename(pdf.filename, 'quote.pdf'),
+          content: pdf.buffer,
+          contentType: 'application/pdf',
+        };
+      } else if (
+        message.attachmentType === 'INVOICE_PDF' &&
+        message.attachmentId
+      ) {
+        const pdf = await this.pdfService.generateInvoicePdf(
+          message.companyId,
+          message.attachmentId,
+        );
+        attachment = {
+          filename: sanitizeFilename(pdf.filename, 'invoice.pdf'),
+          content: pdf.buffer,
+          contentType: 'application/pdf',
+        };
+      }
+
+      // Build RFC 8058 One-Click List-Unsubscribe header URL if contact has token
+      let oneClickUnsubUrl: string | null = null;
+      if (message.contactId) {
+        const contact = await this.prisma.contact.findFirst({
+          where: { id: message.contactId, companyId: message.companyId },
+          select: { unsubscribeToken: true },
+        });
+        if (contact?.unsubscribeToken) {
+          const apiUrl = (
+            this.configService.get<string>('API_URL') ?? 'http://localhost:4000'
+          ).replace(/\/+$/, '');
+          oneClickUnsubUrl = `${apiUrl}/api/v1/public/unsubscribe?token=${encodeURIComponent(contact.unsubscribeToken)}`;
+        }
+      }
+
       let providerMessageId = '';
       if (message.provider === 'GMAIL') {
         const { accessToken, accountEmail } =
@@ -630,6 +857,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
           subject: message.subject,
           text: message.bodyText,
           html: message.bodyHtml,
+          listUnsubscribeUrl: oneClickUnsubUrl,
           attachment,
         });
         const encoded = Buffer.from(rawMime, 'utf8').toString('base64url');
@@ -642,12 +870,16 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
               'Content-Type': 'application/json',
             },
             body: JSON.stringify({ raw: encoded }),
+            signal: AbortSignal.timeout(15_000),
           },
         );
-        const payload = (await res.json()) as {
-          id?: string;
-          error?: { message?: string };
-        };
+        const rawText = await res.text();
+        let payload: { id?: string; error?: { message?: string } } = {};
+        try {
+          payload = rawText ? (JSON.parse(rawText) as typeof payload) : {};
+        } catch {
+          payload = { error: { message: rawText.slice(0, 200) } };
+        }
         if (!res.ok || !payload.id) {
           throw new Error(
             payload.error?.message || `Gmail send failed (HTTP ${res.status}).`,
@@ -658,30 +890,51 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
         const smtp = await this.integrationsService.getSmtpCredentials(
           message.companyId,
         );
+        const allowPrivate =
+          this.configService.get<string>('ALLOW_PRIVATE_SMTP') === 'true';
+        assertSafeSmtpHost(smtp.host, allowPrivate);
+        const safeFromName =
+          smtp.fromName.replace(/[\r\n"]/g, '').trim() || smtp.fromEmail;
+
         const transporter = nodemailer.createTransport({
           host: smtp.host,
           port: smtp.port,
           secure: smtp.secure,
           auth: smtp.user ? { user: smtp.user, pass: smtp.pass } : undefined,
+          connectionTimeout: 10_000,
+          greetingTimeout: 10_000,
+          socketTimeout: 15_000,
         });
-        const info = await transporter.sendMail({
-          from: `"${smtp.fromName}" <${smtp.fromEmail}>`,
-          to: message.toEmail,
-          cc: message.ccEmail ?? undefined,
-          subject: message.subject,
-          text: message.bodyText,
-          html: message.bodyHtml,
-          attachments: attachment
-            ? [
-                {
-                  filename: attachment.filename,
-                  content: attachment.content,
-                  contentType: attachment.contentType,
-                },
-              ]
-            : undefined,
-        });
-        providerMessageId = info.messageId;
+        try {
+          const info = await transporter.sendMail({
+            from: `"${safeFromName}" <${smtp.fromEmail}>`,
+            to: stripHeaderControlChars(message.toEmail),
+            cc: message.ccEmail
+              ? stripHeaderControlChars(message.ccEmail)
+              : undefined,
+            subject: stripHeaderControlChars(message.subject),
+            text: message.bodyText,
+            html: message.bodyHtml,
+            headers: oneClickUnsubUrl
+              ? {
+                  'List-Unsubscribe': `<${oneClickUnsubUrl}>`,
+                  'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+                }
+              : undefined,
+            attachments: attachment
+              ? [
+                  {
+                    filename: attachment.filename,
+                    content: attachment.content,
+                    contentType: attachment.contentType,
+                  },
+                ]
+              : undefined,
+          });
+          providerMessageId = info.messageId;
+        } finally {
+          transporter.close();
+        }
       }
 
       const sentAt = new Date();
@@ -720,12 +973,28 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
           lastError: errorMsg,
         },
       });
-      if (this.dispatchQueue && nextRetry < message.maxRetries) {
-        await this.dispatchQueue.add(
-          'retry-email',
-          { emailMessageId: message.id },
-          { delay: nextRetry * 15_000 },
-        );
+      // Only enqueue a retry job if called synchronously (not already inside BullMQ retry)
+      if (
+        !options?.throwOnFailure &&
+        this.dispatchQueue &&
+        nextRetry < message.maxRetries
+      ) {
+        await this.dispatchQueue
+          .add(
+            'retry-email',
+            { emailMessageId: message.id },
+            {
+              jobId: `email_retry_${message.id}_${nextRetry}`,
+              delay: nextRetry * 15_000,
+              attempts: 1,
+              removeOnComplete: 200,
+              removeOnFail: 200,
+            },
+          )
+          .catch(() => undefined);
+      }
+      if (options?.throwOnFailure) {
+        throw err;
       }
       return failed;
     }
@@ -745,11 +1014,17 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   @Cron(CronExpression.EVERY_MINUTE)
   async sweepScheduledEmails(): Promise<void> {
     if (!this.prisma.isConfigured()) return;
+    if (this.configService.get<string>('ENABLE_SCHEDULER') === 'false') return;
+    // When BullMQ is configured, scheduled jobs are delivered by BullMQ delayed jobs;
+    // this sweep acts purely as a safety net for messages whose scheduledFor elapsed > 60s ago without a worker claim.
+    const cutoff = this.dispatchQueue
+      ? new Date(Date.now() - 60_000)
+      : new Date();
     try {
       const due = await this.prisma.emailMessage.findMany({
         where: {
           status: 'SCHEDULED',
-          scheduledFor: { lte: new Date() },
+          scheduledFor: { lte: cutoff },
         },
         take: 25,
       });

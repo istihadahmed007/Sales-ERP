@@ -3,7 +3,9 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
   Res,
@@ -11,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
+import { sanitizeFilename } from '../../common/utils/normalization.util';
 import { AuthGuard, CompanyGuard, RolesGuard } from '../auth/auth.guards';
 import { CurrentCompany, Roles, type CompanyContext } from '../auth/auth.types';
 import { PdfService } from '../email/pdf.service';
@@ -94,7 +97,7 @@ export class ErpController {
   @Roles('Owner', 'Admin', 'Sales')
   async updateLead(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdateLeadDto,
   ) {
     return this.crmService.updateLead(ctx, id, body);
@@ -105,7 +108,7 @@ export class ErpController {
   @Roles('Owner', 'Admin', 'Sales')
   async deleteLead(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.crmService.deleteLead(ctx, id);
   }
@@ -115,7 +118,7 @@ export class ErpController {
   @Roles('Owner', 'Admin', 'Sales')
   async convertLead(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.crmService.convertLeadToCustomer(ctx, id);
   }
@@ -125,7 +128,7 @@ export class ErpController {
   @Roles('Owner', 'Admin', 'Sales')
   async addFollowUp(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') leadId: string,
+    @Param('id', ParseUUIDPipe) leadId: string,
     @Body() body: CreateFollowUpDto,
   ) {
     return this.crmService.addFollowUp(ctx, leadId, body);
@@ -136,7 +139,7 @@ export class ErpController {
   @Roles('Owner', 'Admin', 'Sales')
   async toggleFollowUp(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.crmService.toggleFollowUp(ctx, id);
   }
@@ -146,7 +149,7 @@ export class ErpController {
   @Roles('Owner', 'Admin', 'Sales')
   async deleteFollowUp(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.crmService.deleteFollowUp(ctx, id);
   }
@@ -167,7 +170,7 @@ export class ErpController {
   @Roles('Owner', 'Admin', 'Sales', 'Accountant')
   async updateCustomer(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdateCustomerDto,
   ) {
     return this.crmService.updateCustomer(ctx, id, body);
@@ -189,7 +192,7 @@ export class ErpController {
   @Roles('Owner', 'Admin', 'Inventory')
   async updateProduct(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdateProductDto,
   ) {
     return this.salesService.updateProduct(ctx, id, body);
@@ -200,7 +203,7 @@ export class ErpController {
   @Roles('Owner', 'Admin', 'Inventory')
   async adjustStock(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() body: AdjustStockDto,
   ) {
     return this.salesService.adjustStock(ctx, id, body);
@@ -222,7 +225,7 @@ export class ErpController {
   @Roles('Owner', 'Admin', 'Sales')
   async updateQuote(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdateQuoteDto,
   ) {
     return this.salesService.updateQuote(ctx, id, body);
@@ -233,7 +236,7 @@ export class ErpController {
   @Roles('Owner', 'Admin', 'Sales')
   async updateQuoteStatus(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdateQuoteStatusDto,
   ) {
     return this.salesService.updateQuoteStatus(ctx, id, body.status);
@@ -244,7 +247,7 @@ export class ErpController {
   @Roles('Owner', 'Admin')
   async deleteQuote(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.salesService.deleteQuote(ctx, id);
   }
@@ -254,22 +257,25 @@ export class ErpController {
   @Roles('Owner', 'Admin', 'Sales')
   async convertQuoteToOrder(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
   ) {
     return this.salesService.convertQuoteToOrder(ctx, id);
   }
 
   @Get('quotes/:id/pdf')
+  @UseGuards(RolesGuard)
+  @Roles('Owner', 'Admin', 'Sales', 'Accountant')
   async downloadQuotePdf(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Res() res: Response,
   ) {
     const pdf = await this.pdfService.generateQuotePdf(ctx.companyId, id);
+    const safeName = sanitizeFilename(pdf.filename, 'quote.pdf');
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="${pdf.filename}"`,
+      `attachment; filename="${safeName}"`,
     );
     res.send(pdf.buffer);
   }
@@ -290,7 +296,7 @@ export class ErpController {
   @Roles('Owner', 'Admin', 'Sales', 'Inventory')
   async updateOrderStatus(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdateOrderStatusDto,
   ) {
     return this.salesService.updateOrderStatus(ctx, id, body.status);
@@ -301,7 +307,7 @@ export class ErpController {
   @Roles('Owner', 'Admin', 'Sales', 'Inventory')
   async updateOrderDelivery(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Body() body: UpdateOrderDeliveryDto,
   ) {
     return this.salesService.updateOrderDelivery(ctx, id, body.deliveryStatus);
@@ -313,7 +319,7 @@ export class ErpController {
   @Roles('Owner', 'Admin', 'Sales', 'Accountant')
   async createInvoiceFromOrder(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('orderId') orderId: string,
+    @Param('orderId', ParseUUIDPipe) orderId: string,
     @Body() body: CreateInvoiceFromOrderDto,
   ) {
     return this.salesService.createInvoiceFromOrder(ctx, orderId, body);
@@ -324,23 +330,30 @@ export class ErpController {
   @Roles('Owner', 'Admin', 'Accountant')
   async recordPayment(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') invoiceId: string,
+    @Param('id', ParseUUIDPipe) invoiceId: string,
     @Body() body: RecordPaymentDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
-    return this.salesService.recordPayment(ctx, invoiceId, body);
+    return this.salesService.recordPayment(ctx, invoiceId, {
+      ...body,
+      idempotencyKey,
+    });
   }
 
   @Get('invoices/:id/pdf')
+  @UseGuards(RolesGuard)
+  @Roles('Owner', 'Admin', 'Sales', 'Accountant')
   async downloadInvoicePdf(
     @CurrentCompany() ctx: CompanyContext,
-    @Param('id') id: string,
+    @Param('id', ParseUUIDPipe) id: string,
     @Res() res: Response,
   ) {
     const pdf = await this.pdfService.generateInvoicePdf(ctx.companyId, id);
+    const safeName = sanitizeFilename(pdf.filename, 'invoice.pdf');
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="${pdf.filename}"`,
+      `attachment; filename="${safeName}"`,
     );
     res.send(pdf.buffer);
   }

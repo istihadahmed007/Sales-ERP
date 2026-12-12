@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
   INVOICE_STATUSES,
   type Invoice,
@@ -24,7 +24,10 @@ const PAGE_SIZE = 10;
 
 export function InvoicesPage() {
   const { db, currency, timezone } = useErp();
-  const searchParams = useSearchParamsFallback();
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const paramInvoiceId = searchParams.get('invoiceId');
+  const paramStatus = searchParams.get('status');
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<InvoiceStatus | 'ALL'>('ALL');
@@ -37,13 +40,19 @@ export function InvoicesPage() {
   const [paymentInvoice, setPaymentInvoice] = useState<Invoice | null>(null);
 
   useEffect(() => {
-    if (searchParams.invoiceId) {
-      setSelectedInvoiceId(searchParams.invoiceId);
+    if (paramInvoiceId) {
+      setSelectedInvoiceId(paramInvoiceId);
     }
-    if (searchParams.status) {
-      setStatusFilter(searchParams.status as InvoiceStatus);
+  }, [paramInvoiceId]);
+
+  useEffect(() => {
+    if (
+      paramStatus &&
+      (INVOICE_STATUSES as readonly string[]).includes(paramStatus)
+    ) {
+      setStatusFilter(paramStatus as InvoiceStatus);
     }
-  }, [searchParams]);
+  }, [paramStatus]);
 
   const refToday = todayISO(undefined, timezone);
 
@@ -67,6 +76,7 @@ export function InvoicesPage() {
     let outstanding = 0;
     let overdueCount = 0;
     for (const { invoice, liveStatus } of enrichedInvoices) {
+      if (liveStatus === 'Draft') continue;
       billed += invoice.total;
       collected += invoice.amountPaid;
       outstanding += invoice.balanceDue;
@@ -293,7 +303,12 @@ export function InvoicesPage() {
 
       <InvoiceDetailDrawer
         invoice={selectedInvoice}
-        onClose={() => setSelectedInvoiceId(null)}
+        onClose={() => {
+          setSelectedInvoiceId(null);
+          if (paramInvoiceId) {
+            router.replace('/invoices');
+          }
+        }}
         onRecordPayment={(inv) => setPaymentInvoice(inv)}
       />
 
@@ -304,12 +319,4 @@ export function InvoicesPage() {
       />
     </div>
   );
-}
-
-function useSearchParamsFallback() {
-  const sp = useSearchParams();
-  return {
-    invoiceId: sp.get('invoiceId'),
-    status: sp.get('status'),
-  };
 }

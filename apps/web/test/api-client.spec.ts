@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   ApiClientError,
+  apiRequest,
   fetchPlatformHealth,
   triggerWorkerPing,
 } from '../src/lib/api-client';
@@ -29,7 +30,7 @@ describe('SalesFlow Web API Client', () => {
     expect(res.dependencies.postgres.status).toBe('up');
   });
 
-  it('throws ApiClientError preserving RFC 9457 ProblemDetails on 503', async () => {
+  it('throws ApiClientError preserving RFC 9457 ProblemDetails on 503 and sends auth headers', async () => {
     const fakeFetch = vi.fn().mockImplementation(async () =>
       new Response(
         JSON.stringify({
@@ -45,18 +46,59 @@ describe('SalesFlow Web API Client', () => {
     );
 
     await expect(
-      triggerWorkerPing(fakeFetch as unknown as typeof fetch),
+      triggerWorkerPing({
+        accessToken: 'tok-123',
+        companyId: 'comp-1',
+        fetchImpl: fakeFetch as unknown as typeof fetch,
+      }),
     ).rejects.toMatchObject({
       name: 'ApiClientError',
       status: 503,
       message: 'REDIS_URL is not configured.',
     });
 
+    const firstCallInit = fakeFetch.mock.calls[0]?.[1] as RequestInit;
+    expect(firstCallInit.headers).toMatchObject({
+      Authorization: 'Bearer tok-123',
+      'X-Company-Id': 'comp-1',
+    });
+
     try {
-      await triggerWorkerPing(fakeFetch as unknown as typeof fetch);
+      await triggerWorkerPing({
+        accessToken: 'tok-123',
+        companyId: 'comp-1',
+        fetchImpl: fakeFetch as unknown as typeof fetch,
+      });
     } catch (err) {
       expect(err).toBeInstanceOf(ApiClientError);
       expect((err as ApiClientError).problem?.requestId).toBe('req-abc');
     }
+  });
+
+  it('forwards Idempotency-Key and X-Company-Id headers on apiRequest mutations', async () => {
+    const fakeFetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 201,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+
+    const res = await apiRequest<{ ok: boolean }>('/erp/invoices/inv-1/payments', {
+      method: 'POST',
+      accessToken: 'tok-abc',
+      companyId: 'comp-9',
+      idempotencyKey: 'pay-idem-1',
+      body: { amount: 100 },
+      fetchImpl: fakeFetch as unknown as typeof fetch,
+    });
+
+    expect(res.ok).toBe(true);
+    const callInit = fakeFetch.mock.calls[0]?.[1] as RequestInit;
+    expect(callInit.headers).toMatchObject({
+      Authorization: 'Bearer tok-abc',
+      'X-Company-Id': 'comp-9',
+      'Idempotency-Key': 'pay-idem-1',
+      'Content-Type': 'application/json',
+    });
   });
 });

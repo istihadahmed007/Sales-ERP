@@ -1,8 +1,10 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import type {
   LeadStage,
   PaymentTerms,
@@ -21,11 +23,41 @@ import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()
 export class ErpCrmService {
+  private readonly logger = new Logger(ErpCrmService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly contactsService: ContactsService,
     private readonly automationService: AutomationService,
   ) {}
+
+  private async verifyTenantContact(
+    companyId: string,
+    contactId: string | null | undefined,
+  ): Promise<string | null> {
+    if (!contactId) return null;
+    const existing = await this.prisma.contact.findFirst({
+      where: { id: contactId, companyId },
+    });
+    if (!existing) {
+      throw new NotFoundException('Referenced contact not found in this company.');
+    }
+    return existing.id;
+  }
+
+  private async verifyTenantCustomer(
+    companyId: string,
+    customerId: string | null | undefined,
+  ): Promise<string | null> {
+    if (!customerId) return null;
+    const existing = await this.prisma.customer.findFirst({
+      where: { id: customerId, companyId },
+    });
+    if (!existing) {
+      throw new NotFoundException('Referenced customer not found in this company.');
+    }
+    return existing.id;
+  }
 
   private async ensureLinkedContact(
     companyId: string,
@@ -39,10 +71,7 @@ export class ErpCrmService {
     },
   ): Promise<string | null> {
     if (payload.contactId) {
-      const existing = await this.prisma.contact.findFirst({
-        where: { id: payload.contactId, companyId },
-      });
-      if (existing) return existing.id;
+      return this.verifyTenantContact(companyId, payload.contactId);
     }
     const emailNorm = normalizeEmail(payload.email);
     const phoneNorm = normalizePhone(payload.phone);
@@ -60,6 +89,73 @@ export class ErpCrmService {
       { source: 'MANUAL', overwriteManual: false },
     );
     return upserted.contact.id;
+  }
+
+  private async recalculateLeadNextFollowUp(
+    tx: Prisma.TransactionClient,
+    leadId: string,
+  ): Promise<string> {
+    const earliestOpen = await tx.followUpTask.findFirst({
+      where: { leadId, completed: false },
+      orderBy: { dueDate: 'asc' },
+      select: { dueDate: true },
+    });
+    const nextDate = earliestOpen?.dueDate ?? '';
+    await tx.lead.update({
+      where: { id: leadId },
+      data: {
+        nextFollowUp: nextDate,
+        lastActivityAt: new Date(),
+      },
+    });
+    return nextDate;
+  }
+
+  private async syncMarketingConsentAcrossEntities(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+    marketingOptIn: boolean,
+    opts: { contactId?: string | null; emailNormalized?: string | null },
+  ): Promise<void> {
+    const unsubscribedAt = marketingOptIn ? null : new Date();
+    if (opts.contactId) {
+      await tx.contact.updateMany({
+        where: { id: opts.contactId, companyId },
+        data: { marketingOptIn, unsubscribedAt },
+      });
+    }
+    if (opts.emailNormalized) {
+      await tx.contact.updateMany({
+        where: { companyId, emailNormalized: opts.emailNormalized },
+        data: { marketingOptIn, unsubscribedAt },
+      });
+      await tx.customer.updateMany({
+        where: { companyId, emailNormalized: opts.emailNormalized },
+        data: { marketingOptIn, unsubscribedAt },
+      });
+      await tx.lead.updateMany({
+        where: { companyId, emailNormalized: opts.emailNormalized },
+        data: { marketingOptIn, unsubscribedAt },
+      });
+    }
+  }
+
+  private async allocateCustomerAccountCode(
+    tx: Prisma.TransactionClient,
+    companyId: string,
+  ): Promise<string> {
+    const count = await tx.customer.count({ where: { companyId } });
+    let seq = count + 1;
+    let accountCode = `CUST-${String(seq).padStart(4, '0')}`;
+    while (
+      await tx.customer.findUnique({
+        where: { companyId_accountCode: { companyId, accountCode } },
+      })
+    ) {
+      seq += 1;
+      accountCode = `CUST-${String(seq).padStart(4, '0')}`;
+    }
+    return accountCode;
   }
 
   async createLead(
@@ -81,6 +177,14 @@ export class ErpCrmService {
       marketingOptIn?: boolean;
     },
   ) {
+    if (!input.name?.trim() && !input.company?.trim()) {
+      throw new BadRequestException('Lead name or company name is required.');
+    }
+
+    const verifiedCustomerId = await this.verifyTenantCustomer(
+      ctx.companyId,
+      input.customerId,
+    );
     const contactId = await this.ensureLinkedContact(ctx.companyId, {
       contactId: input.contactId,
       fullName: input.name.trim(),
@@ -89,41 +193,51 @@ export class ErpCrmService {
       phone: input.phone,
     });
 
-    const lead = await this.prisma.lead.create({
-      data: {
-        companyId: ctx.companyId,
-        contactId,
-        customerId: input.customerId ?? null,
-        name: input.name.trim(),
-        companyName: input.company.trim(),
-        email: input.email?.trim() ?? '',
-        emailNormalized: normalizeEmail(input.email),
-        phone: input.phone?.trim() ?? '',
-        phoneNormalized: normalizePhone(input.phone),
-        source: input.source,
-        owner: input.owner?.trim() || ctx.userName,
-        ownerUserId: ctx.userId,
-        estimatedValue: roundCurrency(Number(input.estimatedValue) || 0),
-        expectedCloseDate: input.expectedCloseDate ?? '',
-        status: input.status,
-        notes: input.notes?.trim() ?? '',
-        nextFollowUp: input.nextFollowUp ?? '',
-        marketingOptIn: input.marketingOptIn ?? true,
-        manuallyEditedFields: ['name', 'company', 'email', 'phone'],
-      },
-    });
+    const lead = await this.prisma.$transaction(async (tx) => {
+      const emailNormalized = normalizeEmail(input.email);
+      const marketingOptIn = input.marketingOptIn ?? true;
+      const created = await tx.lead.create({
+        data: {
+          companyId: ctx.companyId,
+          contactId,
+          customerId: verifiedCustomerId,
+          name: input.name.trim(),
+          companyName: input.company.trim(),
+          email: input.email?.trim() ?? '',
+          emailNormalized,
+          phone: input.phone?.trim() ?? '',
+          phoneNormalized: normalizePhone(input.phone),
+          source: input.source,
+          owner: input.owner?.trim() || ctx.userName,
+          ownerUserId: ctx.userId,
+          estimatedValue: roundCurrency(
+            Number(input.estimatedValue) || 0,
+            ctx.currency,
+          ),
+          expectedCloseDate: input.expectedCloseDate ?? '',
+          status: input.status,
+          notes: input.notes?.trim() ?? '',
+          nextFollowUp: input.nextFollowUp ?? '',
+          marketingOptIn,
+          unsubscribedAt: marketingOptIn ? null : new Date(),
+          manuallyEditedFields: ['name', 'company', 'email', 'phone'],
+        },
+      });
 
-    await this.prisma.activityLog.create({
-      data: {
-        companyId: ctx.companyId,
-        entityType: 'lead',
-        entityId: lead.id,
-        customerId: lead.customerId,
-        contactId: lead.contactId,
-        title: `Lead added: ${lead.companyName}`,
-        description: `${lead.name} assigned to ${lead.owner} (${formatMoneyWithCurrency(Number(lead.estimatedValue), ctx.currency)}).`,
-        actor: ctx.userName,
-      },
+      await tx.activityLog.create({
+        data: {
+          companyId: ctx.companyId,
+          entityType: 'lead',
+          entityId: created.id,
+          customerId: created.customerId,
+          contactId: created.contactId,
+          title: `Lead added: ${created.companyName}`,
+          description: `${created.name} assigned to ${created.owner} (${formatMoneyWithCurrency(Number(created.estimatedValue), ctx.currency)}).`,
+          actor: ctx.userName,
+        },
+      });
+
+      return created;
     });
 
     const cfg = await this.automationService.getConfig(ctx.companyId);
@@ -140,11 +254,15 @@ export class ErpCrmService {
           contactId: lead.contactId,
           recipientEmail: lead.email || null,
           marketingOptIn: lead.marketingOptIn,
-          unsubscribedAt: null,
+          unsubscribedAt: lead.unsubscribedAt?.toISOString() ?? null,
           templateKey: 'welcome',
           autoEmailEnabled: cfg.newLeadAutoEmail,
         })
-        .catch(() => undefined);
+        .catch((err) => {
+          this.logger.warn(
+            `Failed to enqueue new_lead automation for lead ${lead.id}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
     }
 
     return lead;
@@ -165,6 +283,8 @@ export class ErpCrmService {
       status: LeadStage;
       notes: string;
       nextFollowUp: string;
+      customerId: string | null;
+      contactId: string | null;
       archived: boolean;
       marketingOptIn: boolean;
     }>,
@@ -174,60 +294,102 @@ export class ErpCrmService {
     });
     if (!existing) throw new NotFoundException('Lead not found.');
 
-    const updated = await this.prisma.lead.update({
-      where: { id: existing.id },
-      data: {
-        ...(input.name !== undefined ? { name: input.name.trim() } : {}),
-        ...(input.company !== undefined
-          ? { companyName: input.company.trim() }
-          : {}),
-        ...(input.email !== undefined
-          ? {
-              email: input.email.trim(),
-              emailNormalized: normalizeEmail(input.email),
-            }
-          : {}),
-        ...(input.phone !== undefined
-          ? {
-              phone: input.phone.trim(),
-              phoneNormalized: normalizePhone(input.phone),
-            }
-          : {}),
-        ...(input.source !== undefined ? { source: input.source } : {}),
-        ...(input.owner !== undefined ? { owner: input.owner.trim() } : {}),
-        ...(input.estimatedValue !== undefined
-          ? { estimatedValue: roundCurrency(Number(input.estimatedValue) || 0) }
-          : {}),
-        ...(input.expectedCloseDate !== undefined
-          ? { expectedCloseDate: input.expectedCloseDate }
-          : {}),
-        ...(input.status !== undefined ? { status: input.status } : {}),
-        ...(input.notes !== undefined ? { notes: input.notes.trim() } : {}),
-        ...(input.nextFollowUp !== undefined
-          ? { nextFollowUp: input.nextFollowUp }
-          : {}),
-        ...(input.archived !== undefined ? { archived: input.archived } : {}),
-        ...(input.marketingOptIn !== undefined
-          ? { marketingOptIn: input.marketingOptIn }
-          : {}),
-        lastActivityAt: new Date(),
-      },
-    });
+    const verifiedCustomerId =
+      input.customerId !== undefined
+        ? await this.verifyTenantCustomer(ctx.companyId, input.customerId)
+        : undefined;
+    const verifiedContactId =
+      input.contactId !== undefined
+        ? await this.verifyTenantContact(ctx.companyId, input.contactId)
+        : undefined;
 
-    await this.prisma.activityLog.create({
-      data: {
-        companyId: ctx.companyId,
-        entityType: 'lead',
-        entityId: updated.id,
-        customerId: updated.customerId,
-        contactId: updated.contactId,
-        title: `Lead updated: ${updated.companyName}`,
-        description: `Status: ${updated.status} (${formatMoneyWithCurrency(Number(updated.estimatedValue), ctx.currency)}).`,
-        actor: ctx.userName,
-      },
-    });
+    return this.prisma.$transaction(async (tx) => {
+      const nextEmailNormalized =
+        input.email !== undefined
+          ? normalizeEmail(input.email)
+          : existing.emailNormalized;
 
-    return updated;
+      const updated = await tx.lead.update({
+        where: { id: existing.id },
+        data: {
+          ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+          ...(input.company !== undefined
+            ? { companyName: input.company.trim() }
+            : {}),
+          ...(input.email !== undefined
+            ? {
+                email: input.email.trim(),
+                emailNormalized: nextEmailNormalized,
+              }
+            : {}),
+          ...(input.phone !== undefined
+            ? {
+                phone: input.phone.trim(),
+                phoneNormalized: normalizePhone(input.phone),
+              }
+            : {}),
+          ...(input.source !== undefined ? { source: input.source } : {}),
+          ...(input.owner !== undefined ? { owner: input.owner.trim() } : {}),
+          ...(input.estimatedValue !== undefined
+            ? {
+                estimatedValue: roundCurrency(
+                  Number(input.estimatedValue) || 0,
+                  ctx.currency,
+                ),
+              }
+            : {}),
+          ...(input.expectedCloseDate !== undefined
+            ? { expectedCloseDate: input.expectedCloseDate }
+            : {}),
+          ...(input.status !== undefined ? { status: input.status } : {}),
+          ...(input.notes !== undefined ? { notes: input.notes.trim() } : {}),
+          ...(input.nextFollowUp !== undefined
+            ? { nextFollowUp: input.nextFollowUp }
+            : {}),
+          ...(verifiedCustomerId !== undefined
+            ? { customerId: verifiedCustomerId }
+            : {}),
+          ...(verifiedContactId !== undefined
+            ? { contactId: verifiedContactId }
+            : {}),
+          ...(input.archived !== undefined ? { archived: input.archived } : {}),
+          ...(input.marketingOptIn !== undefined
+            ? {
+                marketingOptIn: input.marketingOptIn,
+                unsubscribedAt: input.marketingOptIn ? null : new Date(),
+              }
+            : {}),
+          lastActivityAt: new Date(),
+        },
+      });
+
+      if (input.marketingOptIn !== undefined) {
+        await this.syncMarketingConsentAcrossEntities(
+          tx,
+          ctx.companyId,
+          input.marketingOptIn,
+          {
+            contactId: updated.contactId,
+            emailNormalized: updated.emailNormalized,
+          },
+        );
+      }
+
+      await tx.activityLog.create({
+        data: {
+          companyId: ctx.companyId,
+          entityType: 'lead',
+          entityId: updated.id,
+          customerId: updated.customerId,
+          contactId: updated.contactId,
+          title: `Lead updated: ${updated.companyName}`,
+          description: `Status: ${updated.status} (${formatMoneyWithCurrency(Number(updated.estimatedValue), ctx.currency)}).`,
+          actor: ctx.userName,
+        },
+      });
+
+      return updated;
+    });
   }
 
   async deleteLead(ctx: CompanyContext, leadId: string) {
@@ -235,7 +397,21 @@ export class ErpCrmService {
       where: { id: leadId, companyId: ctx.companyId },
     });
     if (!existing) throw new NotFoundException('Lead not found.');
-    await this.prisma.lead.delete({ where: { id: existing.id } });
+    await this.prisma.$transaction(async (tx) => {
+      await tx.lead.delete({ where: { id: existing.id } });
+      await tx.activityLog.create({
+        data: {
+          companyId: ctx.companyId,
+          entityType: 'lead',
+          entityId: existing.id,
+          customerId: existing.customerId,
+          contactId: existing.contactId,
+          title: `Lead deleted: ${existing.companyName}`,
+          description: `Removed lead ${existing.name}.`,
+          actor: ctx.userName,
+        },
+      });
+    });
     return { deleted: true };
   }
 
@@ -260,16 +436,7 @@ export class ErpCrmService {
           owner: input.owner?.trim() || lead.owner || ctx.userName,
         },
       });
-      await tx.lead.update({
-        where: { id: lead.id },
-        data: {
-          nextFollowUp:
-            !lead.nextFollowUp || input.dueDate < lead.nextFollowUp
-              ? input.dueDate
-              : lead.nextFollowUp,
-          lastActivityAt: new Date(),
-        },
-      });
+      await this.recalculateLeadNextFollowUp(tx, lead.id);
       await tx.activityLog.create({
         data: {
           companyId: ctx.companyId,
@@ -295,7 +462,7 @@ export class ErpCrmService {
     if (!existing) throw new NotFoundException('Follow-up task not found.');
 
     const completed = !existing.completed;
-    const updated = await this.prisma.$transaction(async (tx) => {
+    return this.prisma.$transaction(async (tx) => {
       const row = await tx.followUpTask.update({
         where: { id: existing.id },
         data: {
@@ -303,10 +470,7 @@ export class ErpCrmService {
           completedAt: completed ? new Date() : null,
         },
       });
-      await tx.lead.update({
-        where: { id: existing.leadId },
-        data: { lastActivityAt: new Date() },
-      });
+      await this.recalculateLeadNextFollowUp(tx, existing.leadId);
       await tx.activityLog.create({
         data: {
           companyId: ctx.companyId,
@@ -322,43 +486,65 @@ export class ErpCrmService {
       });
       return row;
     });
-
-    return updated;
   }
 
   async deleteFollowUp(ctx: CompanyContext, taskId: string) {
     const existing = await this.prisma.followUpTask.findFirst({
       where: { id: taskId, companyId: ctx.companyId },
+      include: { lead: true },
     });
     if (!existing) throw new NotFoundException('Follow-up task not found.');
-    await this.prisma.followUpTask.delete({ where: { id: existing.id } });
+    await this.prisma.$transaction(async (tx) => {
+      await tx.followUpTask.delete({ where: { id: existing.id } });
+      await this.recalculateLeadNextFollowUp(tx, existing.leadId);
+      await tx.activityLog.create({
+        data: {
+          companyId: ctx.companyId,
+          entityType: 'lead',
+          entityId: existing.leadId,
+          contactId: existing.lead.contactId,
+          title: `Deleted follow-up: ${existing.title}`,
+          description: `Lead: ${existing.lead.companyName}`,
+          actor: ctx.userName,
+        },
+      });
+    });
     return { deleted: true };
   }
 
   async convertLeadToCustomer(ctx: CompanyContext, leadId: string) {
-    const lead = await this.prisma.lead.findFirst({
-      where: { id: leadId, companyId: ctx.companyId },
-    });
-    if (!lead) throw new NotFoundException('Lead not found.');
-
-    if (lead.customerId) {
-      const existingCustomer = await this.prisma.customer.findFirst({
-        where: { id: lead.customerId, companyId: ctx.companyId },
-      });
-      if (existingCustomer) {
-        return { customerId: existingCustomer.id, alreadyConverted: true };
-      }
-    }
-
     const company = await this.prisma.company.findUniqueOrThrow({
       where: { id: ctx.companyId },
     });
 
-    const result = await this.prisma.$transaction(async (tx) => {
-      const count = await tx.customer.count({
-        where: { companyId: ctx.companyId },
+    return this.prisma.$transaction(async (tx) => {
+      // Lock lead row so concurrent conversion requests cannot create duplicate customers
+      const lockedLeads = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id FROM "public"."leads"
+        WHERE id = ${leadId}::uuid AND company_id = ${ctx.companyId}::uuid
+        FOR UPDATE
+      `;
+      if (!lockedLeads[0]) {
+        throw new NotFoundException('Lead not found.');
+      }
+
+      const lead = await tx.lead.findFirstOrThrow({
+        where: { id: leadId, companyId: ctx.companyId },
       });
-      const accountCode = `CUST-${String(count + 1).padStart(4, '0')}`;
+
+      if (lead.customerId) {
+        const existingCustomer = await tx.customer.findFirst({
+          where: { id: lead.customerId, companyId: ctx.companyId },
+        });
+        if (existingCustomer) {
+          return { customerId: existingCustomer.id, alreadyConverted: true };
+        }
+      }
+
+      const accountCode = await this.allocateCustomerAccountCode(
+        tx,
+        ctx.companyId,
+      );
 
       const customer = await tx.customer.create({
         data: {
@@ -403,10 +589,8 @@ export class ErpCrmService {
         },
       });
 
-      return customer;
+      return { customerId: customer.id, alreadyConverted: false };
     });
-
-    return { customerId: result.id, alreadyConverted: false };
   }
 
   async createCustomer(
@@ -441,22 +625,12 @@ export class ErpCrmService {
       address: input.billingAddress,
     });
 
-    const customer = await this.prisma.$transaction(async (tx) => {
-      const count = await tx.customer.count({
-        where: { companyId: ctx.companyId },
-      });
-      let seq = count + 1;
-      let accountCode = `CUST-${String(seq).padStart(4, '0')}`;
-      while (
-        await tx.customer.findUnique({
-          where: {
-            companyId_accountCode: { companyId: ctx.companyId, accountCode },
-          },
-        })
-      ) {
-        seq += 1;
-        accountCode = `CUST-${String(seq).padStart(4, '0')}`;
-      }
+    return this.prisma.$transaction(async (tx) => {
+      const accountCode = await this.allocateCustomerAccountCode(
+        tx,
+        ctx.companyId,
+      );
+      const marketingOptIn = input.marketingOptIn ?? true;
 
       const created = await tx.customer.create({
         data: {
@@ -477,7 +651,8 @@ export class ErpCrmService {
           assignedRep: input.assignedRep?.trim() || ctx.userName,
           assignedUserId: ctx.userId,
           status: input.status ?? 'Active',
-          marketingOptIn: input.marketingOptIn ?? true,
+          marketingOptIn,
+          unsubscribedAt: marketingOptIn ? null : new Date(),
           manuallyEditedFields: ['name', 'companyName', 'email', 'phone'],
           notes: input.notes?.trim() ?? '',
         },
@@ -498,8 +673,6 @@ export class ErpCrmService {
 
       return created;
     });
-
-    return customer;
   }
 
   async updateCustomer(
@@ -518,6 +691,7 @@ export class ErpCrmService {
       assignedRep: string;
       status: 'Active' | 'Inactive';
       notes: string;
+      contactId: string | null;
       marketingOptIn: boolean;
     }>,
   ) {
@@ -526,60 +700,90 @@ export class ErpCrmService {
     });
     if (!existing) throw new NotFoundException('Customer not found.');
 
-    const updated = await this.prisma.customer.update({
-      where: { id: existing.id },
-      data: {
-        ...(input.type !== undefined ? { type: input.type } : {}),
-        ...(input.name !== undefined ? { name: input.name.trim() } : {}),
-        ...(input.companyName !== undefined
-          ? { companyName: input.companyName.trim() }
-          : {}),
-        ...(input.email !== undefined
-          ? {
-              email: input.email.trim(),
-              emailNormalized: normalizeEmail(input.email),
-            }
-          : {}),
-        ...(input.phone !== undefined
-          ? {
-              phone: input.phone.trim(),
-              phoneNormalized: normalizePhone(input.phone),
-            }
-          : {}),
-        ...(input.billingAddress !== undefined
-          ? { billingAddress: input.billingAddress.trim() }
-          : {}),
-        ...(input.shippingAddress !== undefined
-          ? { shippingAddress: input.shippingAddress.trim() }
-          : {}),
-        ...(input.paymentTerms !== undefined
-          ? { paymentTerms: input.paymentTerms }
-          : {}),
-        ...(input.taxExempt !== undefined ? { taxExempt: input.taxExempt } : {}),
-        ...(input.assignedRep !== undefined
-          ? { assignedRep: input.assignedRep.trim() }
-          : {}),
-        ...(input.status !== undefined ? { status: input.status } : {}),
-        ...(input.notes !== undefined ? { notes: input.notes.trim() } : {}),
-        ...(input.marketingOptIn !== undefined
-          ? { marketingOptIn: input.marketingOptIn }
-          : {}),
-      },
-    });
+    const verifiedContactId =
+      input.contactId !== undefined
+        ? await this.verifyTenantContact(ctx.companyId, input.contactId)
+        : undefined;
 
-    await this.prisma.activityLog.create({
-      data: {
-        companyId: ctx.companyId,
-        entityType: 'customer',
-        entityId: updated.id,
-        customerId: updated.id,
-        contactId: updated.contactId,
-        title: `Customer updated: ${updated.companyName || updated.name}`,
-        description: `Profile updated by ${ctx.userName}.`,
-        actor: ctx.userName,
-      },
-    });
+    return this.prisma.$transaction(async (tx) => {
+      const nextEmailNormalized =
+        input.email !== undefined
+          ? normalizeEmail(input.email)
+          : existing.emailNormalized;
 
-    return updated;
+      const updated = await tx.customer.update({
+        where: { id: existing.id },
+        data: {
+          ...(input.type !== undefined ? { type: input.type } : {}),
+          ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+          ...(input.companyName !== undefined
+            ? { companyName: input.companyName.trim() }
+            : {}),
+          ...(input.email !== undefined
+            ? {
+                email: input.email.trim(),
+                emailNormalized: nextEmailNormalized,
+              }
+            : {}),
+          ...(input.phone !== undefined
+            ? {
+                phone: input.phone.trim(),
+                phoneNormalized: normalizePhone(input.phone),
+              }
+            : {}),
+          ...(input.billingAddress !== undefined
+            ? { billingAddress: input.billingAddress.trim() }
+            : {}),
+          ...(input.shippingAddress !== undefined
+            ? { shippingAddress: input.shippingAddress.trim() }
+            : {}),
+          ...(input.paymentTerms !== undefined
+            ? { paymentTerms: input.paymentTerms }
+            : {}),
+          ...(input.taxExempt !== undefined ? { taxExempt: input.taxExempt } : {}),
+          ...(input.assignedRep !== undefined
+            ? { assignedRep: input.assignedRep.trim() }
+            : {}),
+          ...(input.status !== undefined ? { status: input.status } : {}),
+          ...(input.notes !== undefined ? { notes: input.notes.trim() } : {}),
+          ...(verifiedContactId !== undefined
+            ? { contactId: verifiedContactId }
+            : {}),
+          ...(input.marketingOptIn !== undefined
+            ? {
+                marketingOptIn: input.marketingOptIn,
+                unsubscribedAt: input.marketingOptIn ? null : new Date(),
+              }
+            : {}),
+        },
+      });
+
+      if (input.marketingOptIn !== undefined) {
+        await this.syncMarketingConsentAcrossEntities(
+          tx,
+          ctx.companyId,
+          input.marketingOptIn,
+          {
+            contactId: updated.contactId,
+            emailNormalized: updated.emailNormalized,
+          },
+        );
+      }
+
+      await tx.activityLog.create({
+        data: {
+          companyId: ctx.companyId,
+          entityType: 'customer',
+          entityId: updated.id,
+          customerId: updated.id,
+          contactId: updated.contactId,
+          title: `Customer updated: ${updated.companyName || updated.name}`,
+          description: `Profile updated by ${ctx.userName}.`,
+          actor: ctx.userName,
+        },
+      });
+
+      return updated;
+    });
   }
 }

@@ -6,8 +6,11 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  IsUUID,
+  Matches,
   Max,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -29,6 +32,18 @@ import {
   type TaskPriority,
 } from '@salesflow/shared-types';
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const OPTIONAL_ISO_DATE_RE = /^(|\d{4}-\d{2}-\d{2})$/;
+
+const STOCK_ADJUSTMENT_TYPES: StockAdjustmentType[] = [
+  'Restock',
+  'Manual Adjustment',
+  'Damage / Shrinkage',
+  'Initial',
+  'Order Allocation',
+  'Order Cancellation',
+];
+
 export class UpdateSettingsDto {
   @IsOptional() @IsString() companyName?: string;
   @IsOptional() @IsString() legalName?: string;
@@ -39,7 +54,7 @@ export class UpdateSettingsDto {
   @IsOptional() @IsString() currency?: string;
   @IsOptional() @IsString() timezone?: string;
   @IsOptional() @IsNumber() @Min(0) @Max(100) defaultTaxRate?: number;
-  @IsOptional() @IsString() defaultPaymentTerms?: string;
+  @IsOptional() @IsIn(PAYMENT_TERMS) defaultPaymentTerms?: PaymentTerms;
 }
 
 export class CreateLeadDto {
@@ -50,12 +65,21 @@ export class CreateLeadDto {
   @IsString() source!: string;
   @IsOptional() @IsString() owner?: string;
   @IsNumber() @Min(0) estimatedValue!: number;
-  @IsString() expectedCloseDate!: string;
+  @Matches(OPTIONAL_ISO_DATE_RE, { message: 'expectedCloseDate must be YYYY-MM-DD' })
+  expectedCloseDate!: string;
   @IsIn(LEAD_STAGES) status!: LeadStage;
   @IsOptional() @IsString() notes?: string;
-  @IsOptional() @IsString() nextFollowUp?: string;
-  @IsOptional() @IsString() customerId?: string | null;
-  @IsOptional() @IsString() contactId?: string | null;
+  @IsOptional()
+  @Matches(OPTIONAL_ISO_DATE_RE, { message: 'nextFollowUp must be YYYY-MM-DD' })
+  nextFollowUp?: string;
+  @IsOptional()
+  @ValidateIf((o) => o.customerId !== null && o.customerId !== undefined && o.customerId !== '')
+  @IsUUID()
+  customerId?: string | null;
+  @IsOptional()
+  @ValidateIf((o) => o.contactId !== null && o.contactId !== undefined && o.contactId !== '')
+  @IsUUID()
+  contactId?: string | null;
   @IsOptional() @IsBoolean() marketingOptIn?: boolean;
 }
 
@@ -67,17 +91,30 @@ export class UpdateLeadDto {
   @IsOptional() @IsString() source?: string;
   @IsOptional() @IsString() owner?: string;
   @IsOptional() @IsNumber() @Min(0) estimatedValue?: number;
-  @IsOptional() @IsString() expectedCloseDate?: string;
+  @IsOptional()
+  @Matches(OPTIONAL_ISO_DATE_RE, { message: 'expectedCloseDate must be YYYY-MM-DD' })
+  expectedCloseDate?: string;
   @IsOptional() @IsIn(LEAD_STAGES) status?: LeadStage;
   @IsOptional() @IsString() notes?: string;
-  @IsOptional() @IsString() nextFollowUp?: string;
+  @IsOptional()
+  @Matches(OPTIONAL_ISO_DATE_RE, { message: 'nextFollowUp must be YYYY-MM-DD' })
+  nextFollowUp?: string;
+  @IsOptional()
+  @ValidateIf((o) => o.customerId !== null && o.customerId !== undefined && o.customerId !== '')
+  @IsUUID()
+  customerId?: string | null;
+  @IsOptional()
+  @ValidateIf((o) => o.contactId !== null && o.contactId !== undefined && o.contactId !== '')
+  @IsUUID()
+  contactId?: string | null;
   @IsOptional() @IsBoolean() archived?: boolean;
   @IsOptional() @IsBoolean() marketingOptIn?: boolean;
 }
 
 export class CreateFollowUpDto {
   @IsString() title!: string;
-  @IsString() dueDate!: string;
+  @Matches(ISO_DATE_RE, { message: 'dueDate must be YYYY-MM-DD' })
+  dueDate!: string;
   @IsIn(TASK_PRIORITIES) priority!: TaskPriority;
   @IsOptional() @IsString() owner?: string;
 }
@@ -95,7 +132,10 @@ export class CreateCustomerDto {
   @IsOptional() @IsString() assignedRep?: string;
   @IsOptional() @IsIn(['Active', 'Inactive']) status?: 'Active' | 'Inactive';
   @IsOptional() @IsString() notes?: string;
-  @IsOptional() @IsString() contactId?: string | null;
+  @IsOptional()
+  @ValidateIf((o) => o.contactId !== null && o.contactId !== undefined && o.contactId !== '')
+  @IsUUID()
+  contactId?: string | null;
   @IsOptional() @IsBoolean() marketingOptIn?: boolean;
 }
 
@@ -112,6 +152,10 @@ export class UpdateCustomerDto {
   @IsOptional() @IsString() assignedRep?: string;
   @IsOptional() @IsIn(['Active', 'Inactive']) status?: 'Active' | 'Inactive';
   @IsOptional() @IsString() notes?: string;
+  @IsOptional()
+  @ValidateIf((o) => o.contactId !== null && o.contactId !== undefined && o.contactId !== '')
+  @IsUUID()
+  contactId?: string | null;
   @IsOptional() @IsBoolean() marketingOptIn?: boolean;
 }
 
@@ -139,25 +183,30 @@ export class UpdateProductDto {
 }
 
 export class AdjustStockDto {
-  @IsString() type!: StockAdjustmentType;
+  @IsIn(STOCK_ADJUSTMENT_TYPES) type!: StockAdjustmentType;
   @IsInt() quantityChange!: number;
   @IsString() reason!: string;
   @IsOptional() @IsString() referenceId?: string | null;
 }
 
 export class LineItemDto {
-  @IsString() productId!: string;
+  @IsUUID() productId!: string;
   @IsInt() @Min(1) quantity!: number;
   @IsOptional() @IsNumber() @Min(0) unitPrice?: number;
 }
 
 export class CreateQuoteDto {
   @IsOptional() @IsString() quoteNumber?: string;
-  @IsString() customerId!: string;
-  @IsOptional() @IsString() leadId?: string | null;
+  @IsUUID() customerId!: string;
+  @IsOptional()
+  @ValidateIf((o) => o.leadId !== null && o.leadId !== undefined && o.leadId !== '')
+  @IsUUID()
+  leadId?: string | null;
   @IsOptional() @IsString() owner?: string;
-  @IsString() issueDate!: string;
-  @IsString() expiryDate!: string;
+  @Matches(ISO_DATE_RE, { message: 'issueDate must be YYYY-MM-DD' })
+  issueDate!: string;
+  @Matches(ISO_DATE_RE, { message: 'expiryDate must be YYYY-MM-DD' })
+  expiryDate!: string;
   @IsOptional() @IsIn(QUOTE_STATUSES) status?: QuoteStatus;
   @IsNumber() @Min(0) @Max(100) discountPercent!: number;
   @IsNumber() @Min(0) @Max(100) taxRate!: number;
@@ -168,10 +217,18 @@ export class CreateQuoteDto {
 
 export class UpdateQuoteDto {
   @IsOptional() @IsString() quoteNumber?: string;
-  @IsOptional() @IsString() customerId?: string;
+  @IsOptional() @IsUUID() customerId?: string;
+  @IsOptional()
+  @ValidateIf((o) => o.leadId !== null && o.leadId !== undefined && o.leadId !== '')
+  @IsUUID()
+  leadId?: string | null;
   @IsOptional() @IsString() owner?: string;
-  @IsOptional() @IsString() issueDate?: string;
-  @IsOptional() @IsString() expiryDate?: string;
+  @IsOptional()
+  @Matches(ISO_DATE_RE, { message: 'issueDate must be YYYY-MM-DD' })
+  issueDate?: string;
+  @IsOptional()
+  @Matches(ISO_DATE_RE, { message: 'expiryDate must be YYYY-MM-DD' })
+  expiryDate?: string;
   @IsOptional() @IsIn(QUOTE_STATUSES) status?: QuoteStatus;
   @IsOptional() @IsNumber() @Min(0) @Max(100) discountPercent?: number;
   @IsOptional() @IsNumber() @Min(0) @Max(100) taxRate?: number;
@@ -185,11 +242,16 @@ export class UpdateQuoteStatusDto {
 }
 
 export class CreateOrderDto {
-  @IsString() customerId!: string;
-  @IsOptional() @IsString() quoteId?: string | null;
+  @IsUUID() customerId!: string;
+  @IsOptional()
+  @ValidateIf((o) => o.quoteId !== null && o.quoteId !== undefined && o.quoteId !== '')
+  @IsUUID()
+  quoteId?: string | null;
   @IsOptional() @IsString() quoteNumber?: string | null;
   @IsOptional() @IsString() owner?: string;
-  @IsOptional() @IsString() orderDate?: string;
+  @IsOptional()
+  @Matches(ISO_DATE_RE, { message: 'orderDate must be YYYY-MM-DD' })
+  orderDate?: string;
   @IsOptional() @IsNumber() @Min(0) @Max(100) discountPercent?: number;
   @IsOptional() @IsNumber() @Min(0) @Max(100) taxRate?: number;
   @IsOptional() @IsString() notes?: string;
@@ -206,14 +268,19 @@ export class UpdateOrderDeliveryDto {
 }
 
 export class CreateInvoiceFromOrderDto {
-  @IsOptional() @IsString() issueDate?: string;
-  @IsOptional() @IsString() dueDate?: string;
+  @IsOptional()
+  @Matches(ISO_DATE_RE, { message: 'issueDate must be YYYY-MM-DD' })
+  issueDate?: string;
+  @IsOptional()
+  @Matches(ISO_DATE_RE, { message: 'dueDate must be YYYY-MM-DD' })
+  dueDate?: string;
   @IsOptional() @IsString() notes?: string;
 }
 
 export class RecordPaymentDto {
   @IsNumber() @Min(0.01) amount!: number;
-  @IsString() date!: string;
+  @Matches(ISO_DATE_RE, { message: 'date must be YYYY-MM-DD' })
+  date!: string;
   @IsIn(PAYMENT_METHODS) method!: PaymentMethod;
   @IsOptional() @IsString() reference?: string;
   @IsOptional() @IsString() notes?: string;

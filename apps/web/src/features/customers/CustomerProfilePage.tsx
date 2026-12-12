@@ -174,7 +174,9 @@ export function CustomerProfilePage() {
             </button>
             <button
               type="button"
-              onClick={() => router.push('/quotes')}
+              onClick={() =>
+                router.push(`/quotes?new=1&customerId=${customer.id}`)
+              }
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#deddf0] bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-[#fafafe]"
             >
               <FileSpreadsheet className="h-4 w-4" />
@@ -204,7 +206,7 @@ export function CustomerProfilePage() {
         <div className="rounded-2xl border border-[#e8e7f5] bg-white p-4">
           <p className="text-xs font-medium text-slate-500">Sales Orders</p>
           <p className="mt-1 text-xl font-semibold text-navy-900 tabular-nums">
-            {relatedOrders.length}
+            {relatedOrders.filter((o) => o.status !== 'Cancelled').length}
           </p>
         </div>
         <div className="rounded-2xl border border-[#e8e7f5] bg-white p-4">

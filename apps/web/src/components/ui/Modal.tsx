@@ -1,7 +1,9 @@
 'use client';
 
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useId, type ReactNode } from 'react';
 import { AlertTriangle, X } from 'lucide-react';
+
+const openModalStack: string[] = [];
 
 interface ModalProps {
   open: boolean;
@@ -29,14 +31,26 @@ export function Modal({
   children,
   footer,
 }: ModalProps) {
+  const modalId = useId();
+
   useEffect(() => {
     if (!open) return;
+    openModalStack.push(modalId);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (
+        e.key === 'Escape' &&
+        openModalStack[openModalStack.length - 1] === modalId
+      ) {
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+    return () => {
+      const idx = openModalStack.lastIndexOf(modalId);
+      if (idx !== -1) openModalStack.splice(idx, 1);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open, onClose, modalId]);
 
   if (!open) return null;
 

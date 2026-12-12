@@ -212,10 +212,25 @@ export function SettingsPage() {
     e.preventDefault();
     setSavingAuto(true);
     try {
+      const {
+        approvedAt: _ignoredApprovedAt,
+        lastEvaluatedAt: _ignoredLastEval,
+        ...editableDraft
+      } = autoDraft;
       await updateAutomationConfig({
-        ...autoDraft,
+        ...editableDraft,
         autoSendCustomerEmailsApproved: consentChecked,
         confirmAutoEmailConsent: consentChecked,
+        ...(consentChecked
+          ? {}
+          : {
+              newLeadAutoEmail: false,
+              followUpAutoEmail: false,
+              quoteFollowUpAutoEmail: false,
+              reorderAutoEmail: false,
+              invoiceOverdueAutoEmail: false,
+              paymentConfirmationAutoEmail: false,
+            }),
       });
     } catch (err) {
       pushToast({
@@ -420,7 +435,7 @@ export function SettingsPage() {
                 type="number"
                 min={0}
                 max={100}
-                step="0.25"
+                step="0.01"
                 disabled={!isAdminOrOwner}
                 value={defaultTaxRate}
                 onChange={(e) =>
@@ -516,8 +531,8 @@ export function SettingsPage() {
             </form>
           )}
 
-          <div className="overflow-hidden rounded-2xl border border-[#e6e5f5] bg-white">
-            <table className="w-full text-left text-sm">
+          <div className="overflow-x-auto rounded-2xl border border-[#e6e5f5] bg-white">
+            <table className="w-full min-w-[540px] text-left text-sm">
               <thead className="border-b border-[#ececf7] bg-[#f8f8fd] text-xs font-semibold uppercase tracking-wide text-[#64657e]">
                 <tr>
                   <th className="px-4 py-3">Member</th>
@@ -539,12 +554,20 @@ export function SettingsPage() {
                       {isAdminOrOwner ? (
                         <select
                           value={member.roleName}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const nextRole = e.target.value as SystemRoleName;
                             void updateTeamMemberRole(
                               member.membershipId,
-                              e.target.value as SystemRoleName,
-                            )
-                          }
+                              nextRole,
+                            ).catch((err) => {
+                              pushToast({
+                                type: 'error',
+                                title: 'Role update failed',
+                                description:
+                                  err instanceof Error ? err.message : undefined,
+                              });
+                            });
+                          }}
                           className="rounded-lg border border-[#dfdef0] bg-white px-2.5 py-1 text-xs font-medium text-navy-900"
                         >
                           {SYSTEM_ROLES.map((r) => (
@@ -564,9 +587,28 @@ export function SettingsPage() {
                       {isAdminOrOwner && (
                         <button
                           type="button"
-                          onClick={() =>
-                            void removeTeamMember(member.membershipId)
-                          }
+                          onClick={() => {
+                            if (
+                              typeof window !== 'undefined' &&
+                              !window.confirm(
+                                `Remove ${member.fullName} (${member.email}) from this workspace?`,
+                              )
+                            ) {
+                              return;
+                            }
+                            void removeTeamMember(member.membershipId).catch(
+                              (err) => {
+                                pushToast({
+                                  type: 'error',
+                                  title: 'Could not remove team member',
+                                  description:
+                                    err instanceof Error
+                                      ? err.message
+                                      : undefined,
+                                });
+                              },
+                            );
+                          }}
                           aria-label={`Remove ${member.fullName}`}
                           className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
                         >
@@ -608,7 +650,21 @@ export function SettingsPage() {
                       type="checkbox"
                       disabled={!isAdminOrOwner}
                       checked={consentChecked}
-                      onChange={(e) => setConsentChecked(e.target.checked)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setConsentChecked(checked);
+                        if (!checked) {
+                          setAutoDraft((prev) => ({
+                            ...prev,
+                            newLeadAutoEmail: false,
+                            followUpAutoEmail: false,
+                            quoteFollowUpAutoEmail: false,
+                            reorderAutoEmail: false,
+                            invoiceOverdueAutoEmail: false,
+                            paymentConfirmationAutoEmail: false,
+                          }));
+                        }
+                      }}
                       className="rounded border-[#dfdef0] text-lavender-600"
                     />
                     I explicitly authorize automated workflow emails for opted-in
@@ -829,12 +885,75 @@ export function SettingsPage() {
               />
 
               <RuleToggle
-                label="Payment confirmation alerts & auto-receipt"
+                label="Auto-email quote follow-ups (with consent)"
+                checked={autoDraft.quoteFollowUpAutoEmail}
+                onChange={(v) =>
+                  setAutoDraft({ ...autoDraft, quoteFollowUpAutoEmail: v })
+                }
+                disabled={!isAdminOrOwner || !consentChecked}
+              />
+
+              <div className="flex items-center justify-between rounded-xl border border-[#ececf7] px-3.5 py-2.5 text-sm">
+                <label className="flex items-center gap-2 text-navy-900">
+                  <input
+                    type="checkbox"
+                    disabled={!isAdminOrOwner}
+                    checked={autoDraft.enableHighDiscountManagerAlert}
+                    onChange={(e) =>
+                      setAutoDraft({
+                        ...autoDraft,
+                        enableHighDiscountManagerAlert: e.target.checked,
+                      })
+                    }
+                    className="rounded border-[#dfdef0] text-lavender-600"
+                  />
+                  High quote discount alert (% threshold)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step="0.5"
+                  disabled={!isAdminOrOwner}
+                  value={autoDraft.quoteDiscountThresholdPercent}
+                  onChange={(e) => {
+                    const parsed = Number.parseFloat(e.target.value);
+                    setAutoDraft({
+                      ...autoDraft,
+                      quoteDiscountThresholdPercent: Number.isFinite(parsed)
+                        ? parsed
+                        : 0,
+                    });
+                  }}
+                  className="w-16 rounded-lg border border-[#dfdef0] px-2 py-1 text-right text-xs tabular-nums"
+                />
+              </div>
+
+              <RuleToggle
+                label="Auto-email customer reorder check-ins (with consent)"
+                checked={autoDraft.reorderAutoEmail}
+                onChange={(v) =>
+                  setAutoDraft({ ...autoDraft, reorderAutoEmail: v })
+                }
+                disabled={!isAdminOrOwner || !consentChecked}
+              />
+
+              <RuleToggle
+                label="Payment confirmation alerts"
                 checked={autoDraft.enablePaymentConfirmation}
                 onChange={(v) =>
                   setAutoDraft({ ...autoDraft, enablePaymentConfirmation: v })
                 }
                 disabled={!isAdminOrOwner}
+              />
+
+              <RuleToggle
+                label="Auto-email payment receipt PDF after payment"
+                checked={autoDraft.paymentConfirmationAutoEmail}
+                onChange={(v) =>
+                  setAutoDraft({ ...autoDraft, paymentConfirmationAutoEmail: v })
+                }
+                disabled={!isAdminOrOwner || !consentChecked}
               />
             </div>
 

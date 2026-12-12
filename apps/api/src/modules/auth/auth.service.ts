@@ -100,6 +100,37 @@ export const STARTER_EMAIL_TEMPLATES = [
   },
 ] as const;
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function assertValidCurrency(currency: string): string {
+  const code = currency.trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(code)) {
+    throw new BadRequestException(
+      'Currency must be a valid 3-letter ISO 4217 code (e.g., USD, EUR, BDT).',
+    );
+  }
+  try {
+    new Intl.NumberFormat('en-US', { style: 'currency', currency: code });
+  } catch {
+    throw new BadRequestException(`Unsupported currency code "${code}".`);
+  }
+  return code;
+}
+
+function assertValidTimezone(timezone: string): string {
+  const tz = timezone.trim();
+  if (!tz) {
+    throw new BadRequestException('Timezone is required.');
+  }
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+  } catch {
+    throw new BadRequestException(`Invalid IANA timezone "${tz}".`);
+  }
+  return tz;
+}
+
 @Injectable()
 export class AuthService {
   constructor(private readonly prisma: PrismaService) {}
@@ -109,6 +140,10 @@ export class AuthService {
     requestedCompanyId?: string,
   ): Promise<AuthSessionBootstrap> {
     const normalizedEmail = authUser.email.trim().toLowerCase();
+    const safeRequestedCompanyId =
+      requestedCompanyId && UUID_RE.test(requestedCompanyId.trim())
+        ? requestedCompanyId.trim()
+        : undefined;
 
     await this.prisma.$transaction(async (tx) => {
       const existingById = await tx.user.findUnique({
@@ -116,6 +151,11 @@ export class AuthService {
       });
 
       if (existingById) {
+        if (!existingById.isActive) {
+          throw new ForbiddenException(
+            'Your user account is inactive. Contact an administrator.',
+          );
+        }
         await tx.user.update({
           where: { id: authUser.id },
           data: {
@@ -127,6 +167,14 @@ export class AuthService {
           },
         });
       } else {
+        const existingByEmail = await tx.user.findUnique({
+          where: { email: normalizedEmail },
+        });
+        if (existingByEmail && existingByEmail.id !== authUser.id) {
+          throw new ConflictException(
+            'An account with this email already exists under a different authentication identity. Please sign in with your original method or contact support.',
+          );
+        }
         await tx.user.create({
           data: {
             id: authUser.id,
@@ -137,37 +185,39 @@ export class AuthService {
         });
       }
 
-      // Accept any pending company invites for this email
-      const pendingInvites = await tx.companyInvite.findMany({
-        where: {
-          email: normalizedEmail,
-          acceptedAt: null,
-        },
-      });
-
-      for (const invite of pendingInvites) {
-        const existingMembership = await tx.companyMembership.findUnique({
+      // Only accept pending company invites once the user's email is verified
+      if (authUser.emailVerified) {
+        const pendingInvites = await tx.companyInvite.findMany({
           where: {
-            companyId_userId: {
-              companyId: invite.companyId,
-              userId: authUser.id,
-            },
+            email: normalizedEmail,
+            acceptedAt: null,
           },
         });
-        if (!existingMembership) {
-          await tx.companyMembership.create({
-            data: {
-              companyId: invite.companyId,
-              userId: authUser.id,
-              roleId: invite.roleId,
-              status: 'ACTIVE',
+
+        for (const invite of pendingInvites) {
+          const existingMembership = await tx.companyMembership.findUnique({
+            where: {
+              companyId_userId: {
+                companyId: invite.companyId,
+                userId: authUser.id,
+              },
             },
           });
+          if (!existingMembership) {
+            await tx.companyMembership.create({
+              data: {
+                companyId: invite.companyId,
+                userId: authUser.id,
+                roleId: invite.roleId,
+                status: 'ACTIVE',
+              },
+            });
+          }
+          await tx.companyInvite.update({
+            where: { id: invite.id },
+            data: { acceptedAt: new Date() },
+          });
         }
-        await tx.companyInvite.update({
-          where: { id: invite.id },
-          data: { acceptedAt: new Date() },
-        });
       }
     });
 
@@ -196,7 +246,7 @@ export class AuthService {
     }));
 
     const active =
-      companies.find((c) => c.companyId === requestedCompanyId) ??
+      companies.find((c) => c.companyId === safeRequestedCompanyId) ??
       companies[0] ??
       null;
 
@@ -221,8 +271,8 @@ export class AuthService {
       throw new BadRequestException('Company name is required.');
     }
 
-    const currency = (input.currency || 'USD').trim().toUpperCase();
-    const timezone = (input.timezone || 'UTC').trim();
+    const currency = assertValidCurrency(input.currency || 'USD');
+    const timezone = assertValidTimezone(input.timezone || 'UTC');
     const defaultTaxRate = Number(input.defaultTaxRate ?? 0);
     if (!Number.isFinite(defaultTaxRate) || defaultTaxRate < 0 || defaultTaxRate > 100) {
       throw new BadRequestException('Default tax rate must be between 0 and 100.');
@@ -233,17 +283,29 @@ export class AuthService {
       const userFullName =
         input.fullName?.trim() || authUser.fullName || normalizedEmail.split('@')[0];
 
+      const existingUser = await tx.user.findUnique({
+        where: { id: authUser.id },
+      });
+      if (existingUser && !existingUser.isActive) {
+        throw new ForbiddenException(
+          'Your user account is inactive. Contact an administrator.',
+        );
+      }
+
       await tx.user.upsert({
         where: { id: authUser.id },
         update: {
           email: normalizedEmail,
           fullName: userFullName,
+          ...(authUser.emailVerified && !existingUser?.emailVerifiedAt
+            ? { emailVerifiedAt: new Date() }
+            : {}),
         },
         create: {
           id: authUser.id,
           email: normalizedEmail,
           fullName: userFullName,
-          emailVerifiedAt: new Date(),
+          emailVerifiedAt: authUser.emailVerified ? new Date() : null,
         },
       });
 
@@ -340,6 +402,22 @@ export class AuthService {
         },
       });
 
+      await tx.auditLog.create({
+        data: {
+          companyId: company.id,
+          actorUserId: authUser.id,
+          action: 'company.onboarded',
+          entityType: 'company',
+          entityId: company.id,
+          afterJson: {
+            name: company.name,
+            currency,
+            timezone,
+            defaultTaxRate,
+          },
+        },
+      });
+
       return company.id;
     });
 
@@ -399,6 +477,20 @@ export class AuthService {
           status: 'ACTIVE',
         },
         include: { user: true, role: true },
+      });
+
+      await this.prisma.auditLog.create({
+        data: {
+          companyId: ctx.companyId,
+          actorUserId: ctx.userId,
+          action: 'team.member_added',
+          entityType: 'company_membership',
+          entityId: membership.id,
+          afterJson: {
+            email: membership.user.email,
+            roleName: membership.role.name,
+          },
+        },
       });
 
       return {
@@ -494,10 +586,24 @@ export class AuthService {
       throw new BadRequestException(`Unknown role "${roleName}".`);
     }
 
-    const updated = await this.prisma.companyMembership.update({
-      where: { id: target.id },
-      data: { roleId: nextRole.id, jobTitle: roleName },
-      include: { user: true, role: true },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.companyMembership.update({
+        where: { id: target.id },
+        data: { roleId: nextRole.id, jobTitle: roleName },
+        include: { user: true, role: true },
+      });
+      await tx.auditLog.create({
+        data: {
+          companyId: ctx.companyId,
+          actorUserId: ctx.userId,
+          action: 'team.role_updated',
+          entityType: 'company_membership',
+          entityId: target.id,
+          beforeJson: { roleName: target.role.name },
+          afterJson: { roleName: row.role.name },
+        },
+      });
+      return row;
     });
 
     return {
@@ -514,7 +620,7 @@ export class AuthService {
   async removeMember(ctx: CompanyContext, membershipId: string) {
     const target = await this.prisma.companyMembership.findFirst({
       where: { id: membershipId, companyId: ctx.companyId },
-      include: { role: true },
+      include: { role: true, user: true },
     });
     if (!target) {
       throw new NotFoundException('Team membership not found.');
@@ -526,7 +632,22 @@ export class AuthService {
       throw new ForbiddenException('Only an Owner can remove another Owner.');
     }
 
-    await this.prisma.companyMembership.delete({ where: { id: target.id } });
+    await this.prisma.$transaction(async (tx) => {
+      await tx.companyMembership.delete({ where: { id: target.id } });
+      await tx.auditLog.create({
+        data: {
+          companyId: ctx.companyId,
+          actorUserId: ctx.userId,
+          action: 'team.member_removed',
+          entityType: 'company_membership',
+          entityId: target.id,
+          beforeJson: {
+            email: target.user.email,
+            roleName: target.role.name,
+          },
+        },
+      });
+    });
     return { removed: true };
   }
 }

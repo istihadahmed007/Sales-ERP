@@ -54,19 +54,15 @@ function StockAdjustContent({
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const parsedQty = Math.floor(Number(qty));
-  const signedDelta =
-    Number.isFinite(parsedQty) && parsedQty > 0
-      ? mode === 'add'
-        ? parsedQty
-        : -parsedQty
-      : 0;
+  const rawQty = Number(qty);
+  const isValidWholeQty = Number.isInteger(rawQty) && rawQty > 0;
+  const signedDelta = isValidWholeQty ? (mode === 'add' ? rawQty : -rawQty) : 0;
   const projected = product.stockQuantity + signedDelta;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError('');
-    if (!Number.isInteger(parsedQty) || parsedQty <= 0) {
+    if (!isValidWholeQty) {
       setError('Quantity must be a whole number greater than 0.');
       return;
     }

@@ -1,6 +1,9 @@
 import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
+import { Test } from '@nestjs/testing';
+import { Prisma } from '@prisma/client';
 import { describe, expect, it, vi } from 'vitest';
+import { AppModule } from '../src/app.module';
 import { ProblemDetailsFilter } from '../src/common/filters/problem-details.filter';
 import { validateEnv } from '../src/config/env.validation';
 import {
@@ -10,10 +13,15 @@ import {
 import type { PrismaService } from '../src/modules/prisma/prisma.service';
 
 describe('Phase 1 Foundation — Env Validation', () => {
-  it('allows development boot with optional DB/Redis URLs', () => {
-    const parsed = validateEnv({ NODE_ENV: 'development', API_PORT: '4000' });
+  it('allows development boot with optional DB/Redis URLs and empty optional ports', () => {
+    const parsed = validateEnv({
+      NODE_ENV: 'development',
+      API_PORT: '4000',
+      SMTP_PORT: '',
+    });
     expect(parsed.NODE_ENV).toBe('development');
     expect(parsed.API_PORT).toBe(4000);
+    expect(parsed.SMTP_PORT).toBeUndefined();
     expect(parsed.DATABASE_URL).toBeUndefined();
   });
 
@@ -25,16 +33,39 @@ describe('Phase 1 Foundation — Env Validation', () => {
     expect(() =>
       validateEnv({ NODE_ENV: 'production' }),
     ).toThrow(/DATABASE_URL is required in production/i);
+
+    expect(() =>
+      validateEnv({
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://user:pass@db.example.com:5432/postgres',
+        REDIS_URL: 'redis://localhost:6379',
+        SUPABASE_URL: 'https://demo.supabase.co',
+        SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_demo',
+        INTEGRATION_ENCRYPTION_KEY: 'short-key',
+        APP_URL: 'https://app.example.com',
+        API_URL: 'https://api.example.com',
+      }),
+    ).toThrow(/INTEGRATION_ENCRYPTION_KEY/i);
+
+    const validProd = validateEnv({
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgresql://user:pass@db.example.com:5432/postgres',
+      REDIS_URL: 'rediss://default:secret@redis.example.com:6379',
+      SUPABASE_URL: 'https://demo.supabase.co',
+      SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_demo',
+      INTEGRATION_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef',
+      APP_URL: 'https://app.example.com',
+      API_URL: 'https://api.example.com',
+    });
+    expect(validProd.NODE_ENV).toBe('production');
   });
 });
 
 describe('Phase 1 Foundation — ProblemDetailsFilter', () => {
-  it('formats validation errors as RFC 9457 application/problem+json', () => {
-    const filter = new ProblemDetailsFilter();
+  function createMockHost() {
     const json = vi.fn();
     const type = vi.fn().mockReturnValue({ json });
     const status = vi.fn().mockReturnValue({ type });
-
     const mockHost = {
       switchToHttp: () => ({
         getRequest: () => ({
@@ -44,6 +75,12 @@ describe('Phase 1 Foundation — ProblemDetailsFilter', () => {
         getResponse: () => ({ status }),
       }),
     };
+    return { json, type, status, mockHost };
+  }
+
+  it('formats validation errors as RFC 9457 application/problem+json', () => {
+    const filter = new ProblemDetailsFilter();
+    const { json, type, status, mockHost } = createMockHost();
 
     filter.catch(
       new BadRequestException({ message: ['field must not be empty'] }),
@@ -60,9 +97,44 @@ describe('Phase 1 Foundation — ProblemDetailsFilter', () => {
       }),
     );
   });
+
+  it('maps Prisma constraint/not-found errors to clean 409/404/400 problem payloads', () => {
+    const filter = new ProblemDetailsFilter();
+
+    const p2002 = createMockHost();
+    filter.catch(
+      new Prisma.PrismaClientKnownRequestError('Unique violation', {
+        code: 'P2002',
+        clientVersion: '6.19.3',
+        meta: { target: ['sku'] },
+      }),
+      p2002.mockHost as never,
+    );
+    expect(p2002.status).toHaveBeenCalledWith(409);
+
+    const p2025 = createMockHost();
+    filter.catch(
+      new Prisma.PrismaClientKnownRequestError('Record not found', {
+        code: 'P2025',
+        clientVersion: '6.19.3',
+      }),
+      p2025.mockHost as never,
+    );
+    expect(p2025.status).toHaveBeenCalledWith(404);
+
+    const p2023 = createMockHost();
+    filter.catch(
+      new Prisma.PrismaClientKnownRequestError('Malformed UUID', {
+        code: 'P2023',
+        clientVersion: '6.19.3',
+      }),
+      p2023.mockHost as never,
+    );
+    expect(p2023.status).toHaveBeenCalledWith(400);
+  });
 });
 
-describe('Phase 1 Foundation — HealthService & Redis Options', () => {
+describe('Phase 1 Foundation — HealthService, Redis Options & Nest AppModule DI', () => {
   it('parses TLS rediss:// connection URLs accurately', () => {
     const opts = buildRedisConnectionOptions(
       'rediss://default:secret@redis.example.com:6380/2',
@@ -100,4 +172,34 @@ describe('Phase 1 Foundation — HealthService & Redis Options', () => {
       ServiceUnavailableException,
     );
   });
+
+  it('compiles the full NestJS AppModule DI graph cleanly (HealthModule exports HealthService)', async () => {
+    const prevEnv = {
+      NODE_ENV: process.env.NODE_ENV,
+      DATABASE_URL: process.env.DATABASE_URL,
+      REDIS_URL: process.env.REDIS_URL,
+      ENABLE_WORKERS: process.env.ENABLE_WORKERS,
+      ENABLE_SCHEDULER: process.env.ENABLE_SCHEDULER,
+    };
+    process.env.NODE_ENV = 'test';
+    process.env.DATABASE_URL = '';
+    process.env.REDIS_URL = '';
+    process.env.ENABLE_WORKERS = 'false';
+    process.env.ENABLE_SCHEDULER = 'false';
+
+    try {
+      const moduleRef = await Test.createTestingModule({
+        imports: [AppModule],
+      }).compile();
+
+      const healthService = moduleRef.get(HealthService);
+      expect(healthService).toBeDefined();
+      await moduleRef.close();
+    } finally {
+      for (const [k, v] of Object.entries(prevEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  }, 20_000);
 });

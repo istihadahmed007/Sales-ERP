@@ -50,5 +50,9 @@ export function createSystemHealthWorker(
     );
   });
 
+  worker.on('error', (err) => {
+    logger.error(`SystemHealthWorker Redis/BullMQ error: ${err.message}`);
+  });
+
   return worker;
 }

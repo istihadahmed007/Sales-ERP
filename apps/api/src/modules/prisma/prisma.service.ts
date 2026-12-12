@@ -5,7 +5,10 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 @Injectable()
 export class PrismaService
@@ -44,6 +47,26 @@ export class PrismaService
     if (this.configured) {
       await this.$disconnect();
     }
+  }
+
+  /**
+   * Executes a callback inside a PostgreSQL transaction scoped to the `authenticated`
+   * role with `request.jwt.claim.sub` set to `userId` so Row Level Security policies
+   * are actively enforced at the database engine level.
+   */
+  async withUserRlsContext<T>(
+    userId: string,
+    fn: (tx: Prisma.TransactionClient) => Promise<T>,
+  ): Promise<T> {
+    if (!UUID_RE.test(userId)) {
+      throw new Error('Invalid user UUID for RLS execution context.');
+    }
+    return this.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(`SET LOCAL ROLE authenticated`);
+      await tx.$executeRaw`SELECT set_config('request.jwt.claim.sub', ${userId}, true)`;
+      await tx.$executeRaw`SELECT set_config('request.jwt.claims', ${JSON.stringify({ sub: userId, role: 'authenticated' })}, true)`;
+      return fn(tx);
+    });
   }
 
   async ping(): Promise<{ ok: boolean; latencyMs: number | null; detail: string }> {

@@ -26,6 +26,7 @@ export function EmailComposerModal() {
     if (!emailComposerPrefill) return;
     setToEmail(emailComposerPrefill.toEmail ?? '');
     setCcEmail('');
+    setProvider('AUTO');
     setAttachmentType(emailComposerPrefill.attachmentType ?? 'NONE');
     setScheduledFor('');
     setError(null);
@@ -38,8 +39,8 @@ export function EmailComposerModal() {
 
     if (matchedTpl) {
       setTemplateId(matchedTpl.id);
-      setSubject(matchedTpl.subject);
-      setBodyText(matchedTpl.bodyText);
+      setSubject(emailComposerPrefill.subject || matchedTpl.subject);
+      setBodyText(emailComposerPrefill.bodyText || matchedTpl.bodyText);
     } else {
       setTemplateId('');
       setSubject(emailComposerPrefill.subject ?? '');

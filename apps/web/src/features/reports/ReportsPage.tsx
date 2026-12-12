@@ -326,8 +326,8 @@ export function ReportsPage() {
             </div>
           </div>
 
-          <div className="overflow-hidden rounded-2xl border border-[#e6e5f5] bg-white">
-            <table className="w-full text-left text-sm">
+          <div className="overflow-x-auto rounded-2xl border border-[#e6e5f5] bg-white">
+            <table className="w-full min-w-[540px] text-left text-sm">
               <thead className="border-b border-[#ececf7] bg-[#f8f8fd] text-xs font-semibold uppercase tracking-wide text-[#64657e]">
                 <tr>
                   <th className="px-4 py-3">Stage</th>
@@ -380,8 +380,8 @@ export function ReportsPage() {
             </div>
           </div>
 
-          <div className="overflow-hidden rounded-2xl border border-[#e6e5f5] bg-white">
-            <table className="w-full text-left text-sm">
+          <div className="overflow-x-auto rounded-2xl border border-[#e6e5f5] bg-white">
+            <table className="w-full min-w-[540px] text-left text-sm">
               <thead className="border-b border-[#ececf7] bg-[#f8f8fd] text-xs font-semibold uppercase tracking-wide text-[#64657e]">
                 <tr>
                   <th className="px-4 py-3">Quote Status</th>

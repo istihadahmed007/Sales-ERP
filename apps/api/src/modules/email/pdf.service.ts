@@ -1,6 +1,10 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import PDFDocument from 'pdfkit';
-import { formatMoneyWithCurrency } from '../../common/utils/normalization.util';
+import {
+  formatMoneyWithCurrency,
+  todayISOInTimezone,
+} from '../../common/utils/normalization.util';
+import { deriveInvoiceStatus } from '../erp/erp-math';
 import { PrismaService } from '../prisma/prisma.service';
 
 @Injectable()
@@ -75,10 +79,21 @@ export class PdfService {
     }
 
     const currency = invoice.company.baseCurrency || 'USD';
+    const today = todayISOInTimezone(invoice.company.timezone || 'UTC');
+    const derivedStatus = deriveInvoiceStatus(
+      {
+        status: invoice.status,
+        dueDate: invoice.dueDate,
+        total: Number(invoice.total),
+        amountPaid: Number(invoice.amountPaid),
+        balanceDue: Number(invoice.balanceDue),
+      },
+      today,
+    );
     const buffer = await this.renderDocumentPdf({
       title: 'INVOICE',
       documentNumber: invoice.invoiceNumber,
-      status: invoice.status,
+      status: derivedStatus,
       company: invoice.company,
       customer: invoice.customer,
       metaRows: [
@@ -180,6 +195,8 @@ export class PdfService {
       if (contactLine) doc.text(contactLine);
       if (input.company.taxId) doc.text(`Tax ID: ${input.company.taxId}`);
 
+      const leftHeaderBottom = doc.y;
+
       doc
         .fontSize(20)
         .fillColor('#6360ea')
@@ -193,10 +210,11 @@ export class PdfService {
         .fillColor('#52536b')
         .text(`Status: ${input.status}`, 340, 90, { align: 'right' });
 
-      doc.moveTo(48, 128).lineTo(547, 128).strokeColor('#e5e4f3').stroke();
+      const dividerY = Math.max(leftHeaderBottom + 12, 128);
+      doc.moveTo(48, dividerY).lineTo(547, dividerY).strokeColor('#e5e4f3').stroke();
 
       // Bill To & Document Metadata
-      let y = 144;
+      let y = dividerY + 16;
       doc
         .fontSize(9)
         .fillColor('#64657e')
@@ -269,8 +287,17 @@ export class PdfService {
         y += 6;
       }
 
+      const ensureSpace = (needed: number) => {
+        if (y + needed > 760) {
+          doc.addPage();
+          y = 48;
+        }
+      };
+
       y += 10;
+      ensureSpace(110);
       const drawTotalRow = (label: string, amount: number, bold = false) => {
+        ensureSpace(22);
         doc
           .fontSize(bold ? 10.5 : 9)
           .fillColor(bold ? '#17162e' : '#52536b')
@@ -297,9 +324,11 @@ export class PdfService {
 
       if (input.payments && input.payments.length > 0) {
         y += 10;
+        ensureSpace(36);
         doc.fontSize(9.5).fillColor('#17162e').text('Recorded Payments', 48, y);
         y += 14;
         for (const p of input.payments) {
+          ensureSpace(18);
           doc
             .fontSize(8.5)
             .fillColor('#52536b')
@@ -314,6 +343,7 @@ export class PdfService {
 
       if (input.notes) {
         y += 12;
+        ensureSpace(48);
         doc.fontSize(9).fillColor('#64657e').text('Notes', 48, y);
         doc.fontSize(9).fillColor('#17162e').text(input.notes, 48, y + 13, {
           width: 499,

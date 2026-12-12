@@ -13,29 +13,35 @@ export interface QuoteTotals {
   total: number;
 }
 
-export function calculateLineTotal(quantity: number, unitPrice: number): number {
+export function calculateLineTotal(
+  quantity: number,
+  unitPrice: number,
+  currency: string = 'USD',
+): number {
   const safeQty = Number.isFinite(quantity) && quantity > 0 ? quantity : 0;
   const safePrice = Number.isFinite(unitPrice) && unitPrice >= 0 ? unitPrice : 0;
-  return roundCurrency(safeQty * safePrice);
+  return roundCurrency(safeQty * safePrice, currency);
 }
 
 export function calculateDocumentTotals(
   lineItems: Pick<DocumentLineItem, 'quantity' | 'unitPrice'>[],
   discountPercent: number,
   taxRate: number,
+  currency: string = 'USD',
 ): QuoteTotals {
   const subtotal = roundCurrency(
     lineItems.reduce(
-      (sum, item) => sum + calculateLineTotal(item.quantity, item.unitPrice),
+      (sum, item) => sum + calculateLineTotal(item.quantity, item.unitPrice, currency),
       0,
     ),
+    currency,
   );
   const clampedDiscount = Math.min(100, Math.max(0, discountPercent || 0));
   const clampedTax = Math.min(100, Math.max(0, taxRate || 0));
-  const discountAmount = roundCurrency(subtotal * (clampedDiscount / 100));
-  const taxableSubtotal = roundCurrency(Math.max(0, subtotal - discountAmount));
-  const taxAmount = roundCurrency(taxableSubtotal * (clampedTax / 100));
-  const total = roundCurrency(taxableSubtotal + taxAmount);
+  const discountAmount = roundCurrency(subtotal * (clampedDiscount / 100), currency);
+  const taxableSubtotal = roundCurrency(Math.max(0, subtotal - discountAmount), currency);
+  const taxAmount = roundCurrency(taxableSubtotal * (clampedTax / 100), currency);
+  const total = roundCurrency(taxableSubtotal + taxAmount, currency);
 
   return {
     subtotal,

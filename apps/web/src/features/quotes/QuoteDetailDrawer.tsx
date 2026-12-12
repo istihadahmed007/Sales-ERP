@@ -105,7 +105,9 @@ export function QuoteDetailDrawer({
         <div className="space-y-5">
           {/* Primary actions */}
           <div className="flex flex-wrap items-center gap-2">
-            {!isConverted && (
+            {!isConverted &&
+              quote.status !== 'Rejected' &&
+              quote.status !== 'Expired' && (
               <button
                 type="button"
                 disabled={busy}
@@ -135,7 +137,18 @@ export function QuoteDetailDrawer({
 
             <button
               type="button"
-              onClick={() => downloadQuotePdf(quote.id, quote.quoteNumber)}
+              onClick={() =>
+                void downloadQuotePdf(quote.id, quote.quoteNumber).catch(
+                  (err) => {
+                    pushToast({
+                      type: 'error',
+                      title: 'PDF download failed',
+                      description:
+                        err instanceof Error ? err.message : undefined,
+                    });
+                  },
+                )
+              }
               className="inline-flex items-center gap-1.5 rounded-xl border border-[#dfdef0] bg-white px-3 py-2 text-xs font-semibold text-navy-900 hover:bg-lavender-50"
             >
               <Download className="h-3.5 w-3.5" />

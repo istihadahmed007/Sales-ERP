@@ -245,7 +245,9 @@ export function QuotesPage() {
                         className="px-4 py-3 text-right"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        {!quote.convertedOrderId ? (
+                        {!quote.convertedOrderId &&
+                        quote.status !== 'Rejected' &&
+                        quote.status !== 'Expired' ? (
                           <button
                             type="button"
                             onClick={() => handleConvert(quote.id)}
@@ -254,9 +256,13 @@ export function QuotesPage() {
                             <ShoppingBag className="h-3 w-3" />
                             Convert
                           </button>
-                        ) : (
+                        ) : quote.convertedOrderId ? (
                           <span className="text-xs font-medium text-emerald-700">
                             Converted
+                          </span>
+                        ) : (
+                          <span className="text-xs text-[#8a8ba6]">
+                            {quote.status}
                           </span>
                         )}
                       </td>

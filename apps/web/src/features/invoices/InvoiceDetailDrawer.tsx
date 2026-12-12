@@ -25,8 +25,14 @@ export function InvoiceDetailDrawer({
   onClose: () => void;
   onRecordPayment: (invoice: Invoice) => void;
 }) {
-  const { db, currency, timezone, downloadInvoicePdf, openEmailComposer } =
-    useErp();
+  const {
+    db,
+    currency,
+    timezone,
+    downloadInvoicePdf,
+    openEmailComposer,
+    pushToast,
+  } = useErp();
 
   const customer = useMemo(
     () =>
@@ -56,8 +62,8 @@ export function InvoiceDetailDrawer({
       overdue: `Hello ${customer?.name || 'there'},\n\nThis is a reminder that Invoice ${invoice.invoiceNumber} (due ${invoice.dueDate}) has an outstanding balance of ${formatCurrency(invoice.balanceDue, currency)}.\n\nPlease let us know when payment can be expected.\n\nBest regards,\n${db.settings.companyName}`,
       receipt: `Hello ${customer?.name || 'there'},\n\nThank you for your payment on Invoice ${invoice.invoiceNumber}.\n\nAmount Paid: ${formatCurrency(invoice.amountPaid, currency)}\nRemaining Balance: ${formatCurrency(invoice.balanceDue, currency)}\n\nBest regards,\n${db.settings.companyName}`,
     };
-    const templateKeyMap = {
-      send: 'invoice_send',
+    const templateKeyMap: Record<'send' | 'overdue' | 'receipt', string | undefined> = {
+      send: undefined,
       overdue: 'overdue_invoice',
       receipt: 'payment_receipt',
     };
@@ -118,7 +124,15 @@ export function InvoiceDetailDrawer({
           <button
             type="button"
             onClick={() =>
-              downloadInvoicePdf(invoice.id, invoice.invoiceNumber)
+              void downloadInvoicePdf(invoice.id, invoice.invoiceNumber).catch(
+                (err) => {
+                  pushToast({
+                    type: 'error',
+                    title: 'PDF download failed',
+                    description: err instanceof Error ? err.message : undefined,
+                  });
+                },
+              )
             }
             className="inline-flex items-center gap-1.5 rounded-xl border border-[#dfdef0] bg-white px-3 py-2 text-xs font-semibold text-navy-900 hover:bg-lavender-50"
           >

@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { RoleBadge } from '@/components/ui/Badge';
 import { ToastContainer } from '@/components/ui/ToastContainer';
+import { todayISO } from '@/utils/date';
 import { formatCurrency } from '@/utils/format';
 import { isProductLowStock } from '../automation/automationEngine';
 import { EmailComposerModal } from '../email/EmailComposerModal';
@@ -60,12 +61,14 @@ export function AppShell({ children }: { children: ReactNode }) {
     activeCompanyId,
     db,
     currency,
+    timezone,
     legacyMigration,
-    refreshWorkspace,
+    refreshAll,
     switchCompany,
     signOut,
     importLegacyRecords,
     dismissLegacyMigration,
+    pushToast,
   } = useErp();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -101,12 +104,11 @@ export function AppShell({ children }: { children: ReactNode }) {
     [db.products],
   );
 
-  const overdueInvoiceCount = useMemo(
-    () =>
-      db.invoices.filter((inv) => deriveInvoiceStatus(inv) === 'Overdue')
-        .length,
-    [db.invoices],
-  );
+  const overdueInvoiceCount = useMemo(() => {
+    const today = todayISO(undefined, timezone);
+    return db.invoices.filter((inv) => deriveInvoiceStatus(inv, today) === 'Overdue')
+      .length;
+  }, [db.invoices, timezone]);
 
   const awaitingQuotesCount = useMemo(
     () => db.quotes.filter((q) => q.status === 'Sent').length,
@@ -271,6 +273,20 @@ export function AppShell({ children }: { children: ReactNode }) {
     searchQuery,
   ]);
 
+  useEffect(() => {
+    if (isBypass) return;
+    if (!loading && !bootstrap && !error) {
+      const search =
+        typeof window !== 'undefined' ? window.location.search : '';
+      const target = `${pathname}${search}`;
+      const nextParam =
+        target && target !== '/'
+          ? `?next=${encodeURIComponent(target)}`
+          : '';
+      router.replace(`/login${nextParam}`);
+    }
+  }, [bootstrap, error, isBypass, loading, pathname, router]);
+
   if (isBypass) {
     return (
       <>
@@ -298,6 +314,24 @@ export function AppShell({ children }: { children: ReactNode }) {
     );
   }
 
+  if (!loading && !bootstrap && !error) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#eceef9] p-4">
+        <div className="flex items-center gap-3 rounded-2xl border border-[#e6e5f5] bg-white px-6 py-4 shadow-sm">
+          <RefreshCw className="h-5 w-5 animate-spin text-lavender-600" />
+          <div>
+            <p className="text-sm font-semibold text-navy-900">
+              Redirecting to Sign In
+            </p>
+            <p className="text-xs text-[#64657e]">
+              Your session is not active. Please authenticate to continue.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!loading && !bootstrap && error) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#eceef9] p-4">
@@ -316,7 +350,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <div className="mt-4 flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={() => void refreshWorkspace()}
+                  onClick={() => void refreshAll()}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-lavender-600 px-4 py-2 text-xs font-semibold text-white hover:bg-lavender-700"
                 >
                   <RefreshCw className="h-3.5 w-3.5" />
@@ -560,8 +594,11 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <select
                   aria-label="Active company workspace"
                   value={activeCompanyId ?? ''}
-                  onChange={(e) => void switchCompany(e.target.value)}
-                  className="hidden h-9 rounded-xl border border-[#e7e6f5] bg-[#f8f8fe] px-2.5 text-xs font-medium text-navy-900 sm:block"
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    void switchCompany(nextId).catch(() => undefined);
+                  }}
+                  className="h-9 max-w-[140px] rounded-xl border border-[#e7e6f5] bg-[#f8f8fe] px-2 text-xs font-medium text-navy-900 sm:max-w-none sm:px-2.5"
                 >
                   {bootstrap.companies.map((c) => (
                     <option key={c.companyId} value={c.companyId}>
@@ -666,6 +703,15 @@ export function AppShell({ children }: { children: ReactNode }) {
                       setMigratingLegacy(true);
                       try {
                         await importLegacyRecords();
+                      } catch (err) {
+                        pushToast({
+                          type: 'error',
+                          title: 'Migration failed',
+                          description:
+                            err instanceof Error
+                              ? err.message
+                              : 'Unable to migrate legacy records.',
+                        });
                       } finally {
                         setMigratingLegacy(false);
                       }

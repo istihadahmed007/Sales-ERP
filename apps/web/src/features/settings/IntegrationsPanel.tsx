@@ -79,7 +79,7 @@ export function IntegrationsPanel() {
 
   // SMTP form
   const [smtpHost, setSmtpHost] = useState('');
-  const [smtpPort, setSmtpPort] = useState(587);
+  const [smtpPort, setSmtpPort] = useState('587');
   const [smtpSecure, setSmtpSecure] = useState(false);
   const [smtpUser, setSmtpUser] = useState('');
   const [smtpPass, setSmtpPass] = useState('');
@@ -91,7 +91,10 @@ export function IntegrationsPanel() {
     db.settings.currentUserRole === 'Admin';
 
   const loadDashboard = useCallback(async () => {
-    if (!accessToken || !activeCompanyId) return;
+    if (!accessToken || !activeCompanyId) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -103,7 +106,7 @@ export function IntegrationsPanel() {
       const smtpConn = res.connections.find((c) => c.provider === 'SMTP');
       if (smtpConn?.smtpConfig) {
         setSmtpHost(smtpConn.smtpConfig.host);
-        setSmtpPort(smtpConn.smtpConfig.port);
+        setSmtpPort(String(smtpConn.smtpConfig.port));
         setSmtpSecure(smtpConn.smtpConfig.secure);
         setSmtpUser(smtpConn.smtpConfig.user);
         setSmtpFromEmail(smtpConn.smtpConfig.fromEmail);
@@ -204,8 +207,77 @@ export function IntegrationsPanel() {
     }
   };
 
+  const exportGoogleContactsNow = async () => {
+    if (!accessToken || !activeCompanyId) return;
+    setBusyKey('export-contacts');
+    try {
+      const res = await apiRequest<{
+        exportedCount: number;
+        updatedCount: number;
+        skippedCount: number;
+      }>('/integrations/google-contacts/export', {
+        method: 'POST',
+        accessToken,
+        companyId: activeCompanyId,
+        body: {},
+      });
+      pushToast({
+        type: 'success',
+        title: 'Contacts Exported to Google',
+        description: `${res.exportedCount} created, ${res.updatedCount} updated, ${res.skippedCount} skipped.`,
+      });
+      await Promise.all([loadDashboard(), refreshWorkspace()]);
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'Google Contacts export failed',
+        description: err instanceof Error ? err.message : undefined,
+      });
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const sendSmtpTestEmail = async () => {
+    if (!accessToken || !activeCompanyId) return;
+    setBusyKey('test-email-SMTP');
+    try {
+      const res = await apiRequest<{ ok: boolean; toEmail: string; messageId: string }>(
+        '/integrations/smtp/test-email',
+        {
+          method: 'POST',
+          accessToken,
+          companyId: activeCompanyId,
+          body: {},
+        },
+      );
+      pushToast({
+        type: 'success',
+        title: 'SMTP test email delivered',
+        description: `Sent to ${res.toEmail} (ID: ${res.messageId}).`,
+      });
+      await loadDashboard();
+    } catch (err) {
+      pushToast({
+        type: 'error',
+        title: 'SMTP test email failed',
+        description: err instanceof Error ? err.message : undefined,
+      });
+      await loadDashboard();
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const disconnectProvider = async (provider: IntegrationProvider) => {
     if (!accessToken || !activeCompanyId) return;
+    const label = provider.replace('_', ' ');
+    if (
+      typeof window !== 'undefined' &&
+      !window.confirm(`Disconnect ${label}? Stored credentials will be cleared.`)
+    ) {
+      return;
+    }
     setBusyKey(`disconnect-${provider}`);
     try {
       await apiRequest(`/integrations/${provider}`, {
@@ -215,7 +287,7 @@ export function IntegrationsPanel() {
       });
       pushToast({
         type: 'info',
-        title: `${provider.replace('_', ' ')} disconnected`,
+        title: `${label} disconnected`,
       });
       await loadDashboard();
     } catch (err) {
@@ -232,6 +304,15 @@ export function IntegrationsPanel() {
   const handleSaveSmtp = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!accessToken || !activeCompanyId) return;
+    const parsedPort = Number.parseInt(smtpPort, 10);
+    if (!Number.isFinite(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+      pushToast({
+        type: 'error',
+        title: 'Invalid SMTP port',
+        description: 'Port must be a number between 1 and 65535.',
+      });
+      return;
+    }
     setBusyKey('save-smtp');
     try {
       await apiRequest('/integrations/smtp/configure', {
@@ -240,7 +321,7 @@ export function IntegrationsPanel() {
         companyId: activeCompanyId,
         body: {
           host: smtpHost.trim(),
-          port: smtpPort,
+          port: parsedPort,
           secure: smtpSecure,
           user: smtpUser.trim(),
           ...(smtpPass ? { pass: smtpPass } : {}),
@@ -252,7 +333,7 @@ export function IntegrationsPanel() {
       pushToast({
         type: 'success',
         title: 'SMTP verified and saved',
-        description: `Verified connection to ${smtpHost}:${smtpPort}`,
+        description: `Verified connection to ${smtpHost}:${parsedPort}`,
       });
       await loadDashboard();
     } catch (err) {
@@ -415,9 +496,31 @@ export function IntegrationsPanel() {
                 <span className="text-xs font-semibold text-navy-900">
                   Automation Engine
                 </span>
-                <span className="rounded-full bg-lavender-50 px-2 py-0.5 text-[11px] font-semibold text-lavender-700">
-                  Active Cron + Queue
-                </span>
+                {(() => {
+                  const pgUp =
+                    data.infrastructure.dependencies.postgres.status === 'up';
+                  const redisUp =
+                    data.infrastructure.dependencies.redis.status === 'up';
+                  const label =
+                    pgUp && redisUp
+                      ? 'Queue + Cron Ready'
+                      : pgUp
+                        ? 'DB Cron Only (Redis Offline)'
+                        : 'Offline';
+                  const tone =
+                    pgUp && redisUp
+                      ? 'bg-emerald-50 text-emerald-700'
+                      : pgUp
+                        ? 'bg-amber-50 text-amber-800'
+                        : 'bg-rose-50 text-rose-700';
+                  return (
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${tone}`}
+                    >
+                      {label}
+                    </span>
+                  );
+                })()}
               </div>
               <p className="mt-1 text-xs text-[#64657e]">
                 Last evaluation:{' '}
@@ -515,19 +618,31 @@ export function IntegrationsPanel() {
               )}
 
               {googleContacts.status === 'CONNECTED' && (
-                <button
-                  type="button"
-                  disabled={busyKey === 'sync-contacts'}
-                  onClick={syncGoogleContactsNow}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#dfdef0] bg-white px-3 py-1.5 text-xs font-semibold text-navy-900 hover:bg-lavender-50"
-                >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${
-                      busyKey === 'sync-contacts' ? 'animate-spin' : ''
-                    }`}
-                  />
-                  Sync Now
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={busyKey === 'sync-contacts'}
+                    onClick={syncGoogleContactsNow}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#dfdef0] bg-white px-3 py-1.5 text-xs font-semibold text-navy-900 hover:bg-lavender-50"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${
+                        busyKey === 'sync-contacts' ? 'animate-spin' : ''
+                      }`}
+                    />
+                    Sync Now
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyKey === 'export-contacts'}
+                    onClick={exportGoogleContactsNow}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#dfdef0] bg-white px-3 py-1.5 text-xs font-semibold text-navy-900 hover:bg-lavender-50"
+                  >
+                    {busyKey === 'export-contacts'
+                      ? 'Exporting…'
+                      : 'Export to Google'}
+                  </button>
+                </>
               )}
 
               {isAdminOrOwner &&
@@ -692,11 +807,11 @@ export function IntegrationsPanel() {
               <input
                 type="number"
                 required
+                min={1}
+                max={65535}
                 disabled={!isAdminOrOwner}
                 value={smtpPort}
-                onChange={(e) =>
-                  setSmtpPort(Number.parseInt(e.target.value, 10) || 587)
-                }
+                onChange={(e) => setSmtpPort(e.target.value)}
                 className="w-full rounded-xl border border-[#dfdef0] px-3 py-2 text-sm tabular-nums text-navy-900 disabled:bg-[#f4f4fa]"
               />
             </div>
@@ -798,6 +913,16 @@ export function IntegrationsPanel() {
                     className="rounded-xl border border-[#dfdef0] px-3 py-2 text-xs font-medium text-navy-900 hover:bg-lavender-50"
                   >
                     Test Connection
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyKey === 'test-email-SMTP'}
+                    onClick={() => void sendSmtpTestEmail()}
+                    className="rounded-xl border border-[#dfdef0] px-3 py-2 text-xs font-medium text-navy-900 hover:bg-lavender-50"
+                  >
+                    {busyKey === 'test-email-SMTP'
+                      ? 'Sending Test…'
+                      : 'Send Test Email'}
                   </button>
                   <button
                     type="button"
