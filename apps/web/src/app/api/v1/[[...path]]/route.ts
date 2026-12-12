@@ -103,6 +103,12 @@ async function getInternalApiPort(): Promise<number> {
       if (typeof apiModule.createApiApp !== 'function') {
         throw new Error(`Expected createApiApp export in ${apiEntry}.`);
       }
+      // In single-node embedded Next.js mode (e.g. Hostinger), allow booting core
+      // PostgreSQL ERP routes if REDIS_URL is not provisioned yet; /health still
+      // reports Redis truthfully as unconfigured and worker-ping returns 503.
+      if (!process.env.REDIS_URL && !process.env.ALLOW_WITHOUT_REDIS) {
+        process.env.ALLOW_WITHOUT_REDIS = 'true';
+      }
       const app = await apiModule.createApiApp({ autoInit: true });
       const expressHandler = app.getHttpAdapter().getInstance();
 

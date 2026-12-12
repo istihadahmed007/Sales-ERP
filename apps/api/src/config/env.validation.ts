@@ -86,9 +86,12 @@ export const envSchema = z
       }
     }
     if (env.NODE_ENV === 'production') {
+      const allowWithoutRedis = /^(true|1|yes)$/i.test(
+        env.ALLOW_WITHOUT_REDIS ?? '',
+      );
       const required: Array<keyof typeof env> = [
         'DATABASE_URL',
-        ...(env.ALLOW_WITHOUT_REDIS === 'true' ? [] : (['REDIS_URL'] as const)),
+        ...(allowWithoutRedis ? [] : (['REDIS_URL'] as const)),
         'SUPABASE_URL',
         'SUPABASE_PUBLISHABLE_KEY',
         'INTEGRATION_ENCRYPTION_KEY',
