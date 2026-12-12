@@ -9,6 +9,7 @@ const PUBLIC_PATHS = [
   '/auth/reset-password',
   '/unsubscribe',
   '/api/runtime-config',
+  '/api/v1',
 ];
 
 function redirectWithCookies(

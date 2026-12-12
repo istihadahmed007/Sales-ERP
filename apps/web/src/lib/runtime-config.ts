@@ -16,8 +16,26 @@ function clean(value: string | undefined | null): string {
 
 function cleanPublicKey(value: string | undefined | null): string {
   const trimmed = clean(value);
-  // Defense-in-depth: never expose Supabase secret keys to the browser
-  if (!trimmed || trimmed.startsWith('sb_secret_')) return '';
+  if (!trimmed) return '';
+  // Defense-in-depth: never expose Supabase secret or service_role keys to the browser
+  if (trimmed.startsWith('sb_secret_')) return '';
+  if (trimmed.startsWith('eyJ') && trimmed.split('.').length === 3) {
+    try {
+      const payloadSegment = trimmed.split('.')[1] ?? '';
+      const padded = payloadSegment.replace(/-/g, '+').replace(/_/g, '/');
+      const decoded =
+        typeof Buffer !== 'undefined'
+          ? Buffer.from(padded, 'base64').toString('utf8')
+          : atob(padded);
+      const parsed = JSON.parse(decoded) as { role?: string };
+      if (parsed.role && parsed.role !== 'anon') {
+        return '';
+      }
+    } catch {
+      // Not a standard JSON JWT payload; reject to fail closed
+      return '';
+    }
+  }
   return trimmed;
 }
 
@@ -25,6 +43,24 @@ function readServerEnv(key: string): string {
   const env = globalThis.process?.env as Record<string, string | undefined> | undefined;
   if (!env) return '';
   return clean(env[key]);
+}
+
+function scanPublicSupabaseKeyFromServerEnv(): string {
+  const env = globalThis.process?.env as Record<string, string | undefined> | undefined;
+  if (!env) return '';
+  for (const [key, rawVal] of Object.entries(env)) {
+    if (!/SUPABASE/i.test(key)) continue;
+    if (/SECRET|SERVICE_ROLE|PASSWORD|DB|DATABASE|JWT/i.test(key)) continue;
+    if (!/(PUBLISHABLE|ANON|PUBLIC|KEY)/i.test(key)) continue;
+    const candidate = cleanPublicKey(rawVal);
+    if (
+      candidate.startsWith('sb_publishable_') ||
+      (candidate.startsWith('eyJ') && candidate.split('.').length === 3)
+    ) {
+      return candidate;
+    }
+  }
+  return '';
 }
 
 /**
@@ -48,6 +84,8 @@ export function getServerPublicConfig(): PublicRuntimeConfig {
     cleanPublicKey(readServerEnv('SUPABASE_PUBLISHABLE_DEFAULT_KEY')) ||
     cleanPublicKey(readServerEnv('SUPABASE_PUBLIC_KEY')) ||
     cleanPublicKey(readServerEnv('SUPABASE_ANON_KEY')) ||
+    cleanPublicKey(readServerEnv('SUPABASE_KEY')) ||
+    scanPublicSupabaseKeyFromServerEnv() ||
     cleanPublicKey(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY);
 
   const isUnified = readServerEnv('SALESFLOW_UNIFIED_SERVER') === 'true';
