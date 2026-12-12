@@ -10,6 +10,22 @@ import { Prisma, PrismaClient } from '@prisma/client';
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function withConnectionTimeouts(rawUrl: string | undefined): string | undefined {
+  if (!rawUrl) return undefined;
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.searchParams.has('connect_timeout')) {
+      parsed.searchParams.set('connect_timeout', '10');
+    }
+    if (!parsed.searchParams.has('pool_timeout')) {
+      parsed.searchParams.set('pool_timeout', '10');
+    }
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
 @Injectable()
 export class PrismaService
   extends PrismaClient
@@ -19,7 +35,7 @@ export class PrismaService
   private readonly configured: boolean;
 
   constructor(configService: ConfigService) {
-    const dbUrl = configService.get<string>('DATABASE_URL');
+    const dbUrl = withConnectionTimeouts(configService.get<string>('DATABASE_URL'));
     super({
       ...(dbUrl ? { datasources: { db: { url: dbUrl } } } : {}),
       transactionOptions: {
@@ -41,11 +57,26 @@ export class PrismaService
       );
       return;
     }
-    try {
-      await this.$connect();
-    } catch (error) {
+    // Race initial connect against a short timeout so an unreachable database
+    // never hangs NestJS startup or blocks /api/v1/health/live indefinitely.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const connectPromise = this.$connect().catch((error: unknown) => {
       const msg = error instanceof Error ? error.message : String(error);
       this.logger.error(`Initial Prisma connection failed: ${msg}`);
+    });
+    const timeoutPromise = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), 5_000);
+      timer.unref?.();
+    });
+    try {
+      const outcome = await Promise.race([connectPromise, timeoutPromise]);
+      if (outcome === 'timeout') {
+        this.logger.warn(
+          'Initial Prisma $connect() exceeded 5s during startup; continuing API boot and connecting lazily.',
+        );
+      }
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 

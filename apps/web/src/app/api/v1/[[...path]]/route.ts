@@ -91,10 +91,15 @@ function loadNodeModuleDynamic(modulePath: string): unknown {
   return dynamicRequire(modulePath);
 }
 
+const API_BOOT_TIMEOUT_MS = 15_000;
+const API_REQUEST_TIMEOUT_MS = 20_000;
+
 async function getInternalApiPort(): Promise<number> {
   if (!globalThis.__salesflowInternalApiPortPromise) {
-    globalThis.__salesflowInternalApiPortPromise = (async () => {
+    let phase = 'resolving API entry';
+    const bootTask = (async () => {
       const apiEntry = resolveApiEntry();
+      phase = 'loading compiled API module';
       const apiModule = loadNodeModuleDynamic(apiEntry) as {
         createApiApp?: (opts?: { autoInit?: boolean }) => Promise<{
           getHttpAdapter: () => { getInstance: () => ExpressHandler };
@@ -104,14 +109,23 @@ async function getInternalApiPort(): Promise<number> {
         throw new Error(`Expected createApiApp export in ${apiEntry}.`);
       }
       // In single-node embedded Next.js mode (e.g. Hostinger), allow booting core
-      // PostgreSQL ERP routes if REDIS_URL is not provisioned yet; /health still
-      // reports Redis truthfully as unconfigured and worker-ping returns 503.
+      // PostgreSQL ERP routes without Redis and disable in-process background
+      // workers/schedulers unless explicitly opted in.
       if (!process.env.REDIS_URL?.trim() && !process.env.ALLOW_WITHOUT_REDIS?.trim()) {
         process.env.ALLOW_WITHOUT_REDIS = 'true';
       }
+      if (!process.env.ENABLE_WORKERS?.trim()) {
+        process.env.ENABLE_WORKERS = 'false';
+      }
+      if (!process.env.ENABLE_SCHEDULER?.trim()) {
+        process.env.ENABLE_SCHEDULER = 'false';
+      }
+
+      phase = 'initializing NestJS API application';
       const app = await apiModule.createApiApp({ autoInit: true });
       const expressHandler = app.getHttpAdapter().getInstance();
 
+      phase = 'binding internal loopback listener';
       const server = http.createServer(expressHandler);
       await new Promise<void>((resolve, reject) => {
         server.once('error', reject);
@@ -119,10 +133,31 @@ async function getInternalApiPort(): Promise<number> {
       });
       const address = server.address() as AddressInfo;
       return address.port;
-    })().catch((err) => {
-      globalThis.__salesflowInternalApiPortPromise = undefined;
-      throw err;
+    })();
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutTask = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(
+          new Error(
+            `Embedded SalesFlow API startup timed out after ${API_BOOT_TIMEOUT_MS / 1000}s while ${phase}.`,
+          ),
+        );
+      }, API_BOOT_TIMEOUT_MS);
+      timer.unref?.();
     });
+
+    globalThis.__salesflowInternalApiPortPromise = Promise.race([
+      bootTask,
+      timeoutTask,
+    ])
+      .finally(() => {
+        if (timer) clearTimeout(timer);
+      })
+      .catch((err) => {
+        globalThis.__salesflowInternalApiPortPromise = undefined;
+        throw err;
+      });
   }
   return globalThis.__salesflowInternalApiPortPromise;
 }
@@ -140,45 +175,116 @@ const HOP_BY_HOP_HEADERS = new Set([
   'content-length',
 ]);
 
+function forwardLoopbackHttp(options: {
+  port: number;
+  pathWithQuery: string;
+  method: string;
+  headers: Record<string, string>;
+  body?: Buffer;
+}): Promise<{
+  status: number;
+  statusText: string;
+  headers: http.IncomingHttpHeaders;
+  body: Buffer;
+}> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: options.port,
+        path: options.pathWithQuery,
+        method: options.method,
+        headers: options.headers,
+        timeout: API_REQUEST_TIMEOUT_MS,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer | string) => {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        });
+        res.on('end', () => {
+          resolve({
+            status: res.statusCode ?? 502,
+            statusText: res.statusMessage ?? '',
+            headers: res.headers,
+            body: Buffer.concat(chunks),
+          });
+        });
+        res.on('error', reject);
+      },
+    );
+
+    req.on('timeout', () => {
+      req.destroy(
+        new Error(
+          `Embedded SalesFlow API request timed out after ${API_REQUEST_TIMEOUT_MS / 1000}s (${options.method} ${options.pathWithQuery}). Check DATABASE_URL connectivity.`,
+        ),
+      );
+    });
+    req.on('error', reject);
+
+    if (options.body && options.body.length > 0) {
+      req.write(options.body);
+    }
+    req.end();
+  });
+}
+
 async function proxyToEmbeddedApi(request: Request): Promise<Response> {
   try {
     const port = await getInternalApiPort();
     const incomingUrl = new URL(request.url);
-    const targetUrl = `http://127.0.0.1:${port}${incomingUrl.pathname}${incomingUrl.search}`;
+    const pathWithQuery = `${incomingUrl.pathname}${incomingUrl.search}`;
 
-    const forwardHeaders = new Headers();
+    const forwardHeaders: Record<string, string> = {};
     request.headers.forEach((value, key) => {
-      if (!HOP_BY_HOP_HEADERS.has(key.toLowerCase())) {
-        forwardHeaders.set(key, value);
+      const lower = key.toLowerCase();
+      if (!HOP_BY_HOP_HEADERS.has(lower)) {
+        forwardHeaders[lower] = value;
       }
     });
-    forwardHeaders.set('x-forwarded-host', incomingUrl.host);
-    forwardHeaders.set(
-      'x-forwarded-proto',
-      incomingUrl.protocol.replace(':', ''),
-    );
+    forwardHeaders['x-forwarded-host'] = incomingUrl.host;
+    forwardHeaders['x-forwarded-proto'] = incomingUrl.protocol.replace(':', '');
 
     const hasBody =
       request.method !== 'GET' &&
       request.method !== 'HEAD' &&
       request.body !== null;
-    const bodyBuffer = hasBody ? await request.arrayBuffer() : undefined;
+    const bodyBuffer = hasBody
+      ? Buffer.from(await request.arrayBuffer())
+      : undefined;
+    if (bodyBuffer && bodyBuffer.length > 0) {
+      forwardHeaders['content-length'] = String(bodyBuffer.length);
+    }
 
-    const upstream = await fetch(targetUrl, {
+    const upstream = await forwardLoopbackHttp({
+      port,
+      pathWithQuery,
       method: request.method,
       headers: forwardHeaders,
-      ...(bodyBuffer && bodyBuffer.byteLength > 0 ? { body: bodyBuffer } : {}),
-      redirect: 'manual',
+      body: bodyBuffer,
     });
 
     const responseHeaders = new Headers();
-    upstream.headers.forEach((value, key) => {
-      if (!HOP_BY_HOP_HEADERS.has(key.toLowerCase())) {
-        responseHeaders.append(key, value);
+    for (const [key, value] of Object.entries(upstream.headers)) {
+      if (value === undefined || HOP_BY_HOP_HEADERS.has(key.toLowerCase())) {
+        continue;
       }
-    });
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          responseHeaders.append(key, item);
+        }
+      } else {
+        responseHeaders.set(key, value);
+      }
+    }
 
-    return new Response(upstream.body, {
+    const responseBody =
+      request.method === 'HEAD' || upstream.status === 204 || upstream.status === 304
+        ? null
+        : new Uint8Array(upstream.body);
+
+    return new Response(responseBody, {
       status: upstream.status,
       statusText: upstream.statusText,
       headers: responseHeaders,

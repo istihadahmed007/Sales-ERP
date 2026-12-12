@@ -142,12 +142,32 @@ export async function apiRequest<T>(
     headers['Content-Type'] = 'application/json';
   }
 
-  const res = await fetchImpl(`${getApiBaseUrl()}/api/v1${path}`, {
-    method: options.method ?? 'GET',
-    headers,
-    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-    cache: 'no-store',
-  });
+  const controller =
+    typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId = controller
+    ? setTimeout(() => controller.abort(), 25_000)
+    : null;
+
+  let res: Response;
+  try {
+    res = await fetchImpl(`${getApiBaseUrl()}/api/v1${path}`, {
+      method: options.method ?? 'GET',
+      headers,
+      ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new ApiClientError(
+        `API request timed out after 25s (${options.method ?? 'GET'} /api/v1${path}). Verify backend and PostgreSQL connectivity.`,
+        504,
+      );
+    }
+    throw err;
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
 
   if (!res.ok) {
     throw await parseErrorResponse(res);
